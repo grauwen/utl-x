@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.glomidco.utlx"
-version = "1.3.1"
+version = "1.4.4"
 
 allprojects {
     repositories {

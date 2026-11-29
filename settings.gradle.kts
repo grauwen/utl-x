@@ -34,8 +34,11 @@ include("modules:core")
 //include("modules:native")
 include("modules:cli")
 include("modules:analysis")
-include("modules:daemon")  // UTLXD - unified daemon with LSP + REST API + CLI
+// modules:daemon is deliberately NOT included on this line of the repository: utlxd (LSP + REST)
+// does not ship on `main`, so the directory is absent. Including it here is what left `main`'s own
+// settings referencing two modules it did not contain.
 include("modules:engine")  // UTLXE - production runtime engine
+include("modules:bundle")  // Shared file-level Bundle Management layer (IF19) — used by utlxd, later utlxe/EF03
 
 
 // Format parsers/serializers
@@ -55,6 +58,7 @@ include("formats:tsch")
 // Standard library
 include("stdlib")
 // stdlib-security merged into stdlib/crypto/ (F11 — May 2026)
+// F21 validate.* lives in the stdlib/validate/ package (not a separate module) — see F21 §Packaging.
 
 // Schema utilities (USDL implementation)
 include("schema")
@@ -84,6 +88,7 @@ pluginManagement {
     plugins {
         kotlin("jvm") version "1.9.22"
         id("org.graalvm.buildtools.native") version "0.10.2"
+        id("com.google.protobuf") version "0.9.4"
     }
 }
 
