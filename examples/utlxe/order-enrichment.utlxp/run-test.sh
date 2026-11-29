@@ -19,7 +19,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-ENGINE_JAR="$PROJECT_ROOT/modules/engine/build/libs/utlxe-1.4.0.jar"
+# CB14: was pinned to utlxe-1.4.0.jar, a path that stops existing at every version bump.
+# Resolve the newest built jar instead; UTLXE_JAR overrides.
+LIB_DIR="$PROJECT_ROOT/modules/engine/build/libs"
+ENGINE_JAR="${UTLXE_JAR:-$(ls -t "$LIB_DIR"/utlxe-*.jar 2>/dev/null | head -n 1)}"
 BUNDLE="$SCRIPT_DIR"
 TEST_INPUT="$SCRIPT_DIR/transformations/enrich-order/test-input-envelope.json"
 

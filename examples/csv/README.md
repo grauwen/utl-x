@@ -133,12 +133,12 @@ Each example consists of two files:
 
 To run an example:
 ```bash
-utlxd transform <example-name>.utlx --input <input-name>:<input-file>
+utlx transform <example-name>.utlx --input <input-name>=<input-file>
 ```
 
 For example:
 ```bash
-utlxd transform 01-employee-roster.utlx --input employees:01-employee-roster.csv
+utlx transform 01-employee-roster.utlx --input employees=01-employee-roster.csv
 ```
 
 ## Notes
