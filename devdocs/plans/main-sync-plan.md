@@ -1,6 +1,7 @@
 # Syncing `development` → `main` via `uat`: decisions and execution
 
-**Status:** plan + recipe. Branch `uat` created 2026-11-29 from `main`; no content moved yet.
+**Status:** **Phases 0–4 executed** 2026-11-29. Phases 5–7 outstanding. Branch `uat` created from
+`main`; five commits on it so far. §6 records what executing the plan proved wrong about the plan.
 **Why it lives in `devdocs/`:** development-only process material, and it must never reach `main`
 (AGENTS.md, *Documentation: `docs/` vs `devdocs/`*).
 **Scope:** core and UTLXe. Not the IDE, not the daemon, not the website, not the book.
@@ -172,7 +173,136 @@ examples/utlx/miscellaneous/*.utlx  (7 files)    examples/utlx/miscellaneous/cus
 
 ---
 
-## 5. Execution
+## 5. Progress
+
+| phase | state | commit |
+|---|---|---|
+| 0 — recoverable point | done | tag `uat-start` |
+| 1 — code, exact replace | done | `13295051` — 310 files, +40388/−1953 |
+| 2 — build files | done | `8002b6de` — 2 files; `include("modules:daemon")` removed |
+| 3 — conformance | done | `4af9d185` — 202 files; `utlx` + `utlxe` |
+| 4 — docs | done | `20725122` (224 files) and `c9b46779` (`syntax.md` merge) |
+| 5 — examples, root files, workflows | **outstanding** | |
+| 6 — the four gates | partially: build + conformance green after Phase 3 | |
+| 7 — prove nothing unwanted arrived | **outstanding** | |
+
+Gates as measured on `uat` after Phase 3: **4898 tests, 0 failures** (not 5093 — see §6.7) and
+**423 parity tests, 0 failures**; `check-docs-boundary.py` 4/4 at the 26 baseline. Build time
+7m 41s. `modules/engine` and `modules/bundle` compile and pass on a `main`-derived tree for the
+first time.
+
+## 6. What executing the plan proved wrong about the plan
+
+Recorded because each of these cost time, and because the next promotion will hit them again.
+
+**6.1 Phase 2's verification was wrong — it cannot be `./gradlew build`.**
+`build` runs tests, and `ConformanceStrategyParityTest` reads the conformance corpus that Phase *3*
+brings. Running it after Phase 2 fails with the corpus still at `main`'s:
+
+```
+only 336 fixtures loaded from conformance-suite/utlx/tests, expected at least 390
+compiled coverage dropped to 324, floor is 362 — the parity assertions would still pass by
+  running the interpreter three times, so this floor is the only thing that notices
+```
+
+Both are **vacuity guards**, and the second is the instructive one: without that floor the parity
+test would have passed while silently running the interpreter three times. Phase 2 must verify
+**compilation only** (`./gradlew assemble -x :modules:cli:nativeCompile`, or the `compileKotlin` /
+`compileTestKotlin` tasks); the full `build` belongs after Phase 3.
+
+**6.2 Phase 2 names five files; only two are work.**
+`gradlew` and `gradlew.bat` are byte-identical between the branches, and **`gradle.properties` does
+not exist on `development` at all**. That last one matters more than it looks: `git checkout <ref>
+-- a b c` refuses the **entire** command when one pathspec misses, so the first attempt took
+nothing and printed only `error: pathspec 'gradle.properties' did not match`.
+
+**6.3 Phase 4 cannot verify itself — the linter arrives in Phase 5.**
+`scripts/check-docs-boundary.py` is not on `main`. The two check scripts must be pulled forward
+into Phase 4, which is where the docs change needs checking.
+
+**6.4 `CONTRIBUTING.md` and `CLA.md` need no action whatever.**
+`uat` is branched from `main`, so they are already `main`'s. `git checkout main -- …` is a no-op.
+The plan presented this as a step; it is simply a consequence of the branch point.
+
+**6.5 A file cannot be "kept" inside an exact-replaced path.**
+§4 listed `conformance-suite/utlx/validation-tests/level1-syntax/missing_comma_in_object.yaml`
+under *keep*, and Phase 3 then exact-replaces `conformance-suite/utlx`, which deletes it. The two
+instructions contradict each other and the mechanic won silently.
+
+As it happens the right thing occurred: that fixture asserted a **parse error for syntax that is
+now legal**. Development replaced it with `newline_separated_properties.yaml`, whose header says
+*"F02 (1.1.0, May 2026) deliberately made the comma optional … the old expectation inverted
+silently."* So the *keep* classification was wrong on the merits too. The lesson stands regardless:
+when a path is exact-replaced, every main-only file beneath it goes, and that must be checked
+rather than assumed.
+
+**6.6 `docs/` needed two link edits the plan did not predict.**
+Taking `development`'s docs onto a `main` base broke the boundary linter at 27 against its 26
+baseline, in both directions:
+
+| file | edit | why |
+|---|---|---|
+| `docs/README.md` | re-link *CLI Reference* | `development` de-links it because the page lives outside `docs/` there; `docs/cli/cli-reference.md` **does** ship here |
+| `docs/language-guide/README.md` | de-link `../../CLAUDE.md` | `CLAUDE.md` is development-only agent tooling and is not on this branch |
+
+Expect this class of edit on every promotion: a de-link stub whose target *does* ship must be
+restored, and a live link whose target does *not* ship must be de-linked.
+
+**6.7 Test totals must come from git, not from `build/` output.**
+An aggregation over `*/build/test-results/` reported **5093** tests on `uat`, including a
+`modules/daemon` module that is not on this branch. Those 195 results were **stale artifacts** from
+a build on `development` four days earlier: `modules/daemon/` still exists on disk holding only
+`bin/` and `build/`, with no `src/` and nothing tracked. The real figure is **4898**.
+Run `./gradlew clean build -x :modules:cli:nativeCompile` before the PR, which also removes that
+orphaned directory.
+
+**6.8 `syntax.md` needed a three-way merge, and picking lines by hand would have been wrong.**
+The plan said "merge by hand". Doing that would have reintroduced bad documentation. `main`'s two
+post-branch commits left it 1033 lines against `development`'s 1168, with 50 lines unique to `main`
+and 150 to `development` — but two of `main`'s "unique" items are present in the **common
+ancestor** and were deliberately deleted by `development`:
+
+| `main` says | `development` says | verdict |
+|---|---|---|
+| `❌ Hyphens not allowed` | *"A hyphen **is** an identifier character, so that a path can address the data you actually have"* | `main` is **stale**; verified — `let my-var = 10` → `10`, `$input.my-key` → `1` |
+| a flat reserved-keyword list | `### Reserved Keywords` + *"a reserved word is fine as a property name"* | `development` rewrote it |
+
+`git merge-file` against the merge-base gets this right automatically, because it can tell a
+deletion from an absence:
+
+```bash
+MB=$(git merge-base main development)
+git show "$MB":docs/language-guide/syntax.md > base.md
+git show main:...  > main.md ; git show development:... > dev.md
+cp dev.md merged.md && git merge-file merged.md base.md main.md
+```
+
+One conflict resulted — both branches add a `### Predicates` section at the same point — resolved
+by keeping **both** contributions, since they are complementary: `development`'s
+*"Recursive Descent — not supported"* (B49) and `main`'s *Predicates* section with the
+`NOT SUPPORTED, and not planned` reasoning and the `filter(…)` replacements. `main`'s is 1.0-era
+documentation `development` never received, and is worth preserving.
+
+**Use `git merge-file` for every file where both branches have content.** Hand-picking cannot
+distinguish "the other side never had this" from "the other side removed this on purpose".
+
+**6.9 Phase 5 has one more item than listed: the root `./utlx` wrapper.**
+`main`'s copy pins `cli-1.3.1.jar`, so on `uat` it fails with *"CLI JAR not found"* — the CB14
+defect, on the file used to test everything by hand. Take `development`'s version, which resolves
+the newest jar.
+
+**6.10 Git hygiene, learned the hard way.**
+Two mistakes, both avoidable:
+
+- an edit made in the working tree is **not** in the commit unless it is staged. A linter that
+  reads the worktree will pass while the commit is broken. Verify with
+  `git stash -q -u && python3 scripts/check-docs-boundary.py ; git stash pop -q`, which tests
+  `HEAD` rather than your desk.
+- `git commit --amend` rebuilds the commit from the **whole index**, so it absorbs anything else
+  staged. Use `git commit -m … -- <paths>` for every commit in this migration; the `--` form
+  cannot pick up a file you did not name.
+
+## 7. Execution
 
 ### The mechanic that matters
 
@@ -213,14 +343,28 @@ take THIRD-PARTY-LICENSES
 git commit -m "uat: core, cli, analysis, engine, bundle, stdlib, formats, schema from development"
 ```
 
-### Phase 2 — build files, daemon removed, then PROVE it compiles
+### Phase 2 — build files, daemon removed, then prove it COMPILES
+
+Two files, not five: `gradlew`/`gradlew.bat` are identical between branches and
+`gradle.properties` does not exist on `development` (§6.2).
 
 ```bash
-git checkout development -- build.gradle.kts settings.gradle.kts gradle.properties gradlew gradlew.bat
+git checkout development -- build.gradle.kts settings.gradle.kts
 # delete this line from settings.gradle.kts — the module is not coming:
 #   include("modules:daemon")  // UTLXD - unified daemon with LSP + REST API + CLI
-./gradlew build -x :modules:cli:nativeCompile
-git commit -am "uat: build files; drop modules:daemon from settings (daemon does not ship on main)"
+
+# COMPILE only. `build` runs tests, and the engine's parity test needs Phase 3's corpus (§6.1).
+./gradlew assemble -x :modules:cli:nativeCompile
+
+git commit -m "uat: build files; drop modules:daemon from settings (daemon does not ship on main)" \
+  -- build.gradle.kts settings.gradle.kts
+```
+
+Check every included project exists before compiling — `main`'s settings referenced two modules it
+did not contain:
+
+```bash
+python3 -c 'import re,pathlib; s=pathlib.Path("settings.gradle.kts").read_text(); [print(("ok   " if (pathlib.Path(m.group(1).replace(":","/"))/"build.gradle.kts").exists() else "MISS "), m.group(1)) for m in re.finditer(r"^include\(\"([^\"]+)\"\)", s, re.M)]'
 ```
 
 **Stop here if it does not compile.** Everything after is docs and fixtures; there is no value in
@@ -233,28 +377,66 @@ take conformance-suite/utlx
 git checkout development -- conformance-suite/utlxe \
     conformance-suite/requirements.txt conformance-suite/test-case-schema.json \
     conformance-suite/CONFORMANCE-SUITES.md
+# the full test run belongs HERE, now that the corpus is in place (§6.1)
+./gradlew build -x :modules:cli:nativeCompile
 cd conformance-suite && python3 utlx/runners/cli-runner/simple-runner.py; cd ..
-git add -A conformance-suite && git commit -m "uat: conformance utlx + utlxe suites"
+
+git commit -m "uat: conformance utlx + utlxe suites" -- conformance-suite
 ```
 
-### Phase 4 — docs, additively, then the four decisions
+`take` exact-replaces, so every `main`-only file under `conformance-suite/utlx` is deleted —
+including one §4 listed as *keep* (§6.5). Check deliberately rather than assume:
 
 ```bash
-git checkout development -- docs                      # NO rm -rf
-git checkout main -- CONTRIBUTING.md CLA.md           # main wins
+comm -23 <(git ls-tree -r --name-only main -- conformance-suite/utlx | sort) \
+         <(git ls-tree -r --name-only development -- conformance-suite/utlx | sort)
+```
+
+### Phase 4 — docs, additively; the linter comes with it
+
+`CONTRIBUTING.md` and `CLA.md` need **no action** — `uat` is branched from `main`, so they are
+already `main`'s (§6.4).
+
+```bash
+# the check scripts first: Phase 4 cannot verify itself without them (§6.3)
+git checkout development -- scripts/check-docs-boundary.py scripts/check-no-pinned-versions.py
+
+git checkout development -- docs                      # NO rm -rf — main-only pages must survive
 git rm -q docs/features/IF02-ide-xslt-migration-assistant.md
 git rm -q docs/index.md
-git diff main development -- docs/language-guide/syntax.md    # merge by hand
-python3 scripts/check-docs-boundary.py                # expect a LOWER baseline — re-baseline, never raise
-git add -A docs && git commit -m "uat: docs; keep main's CONTRIBUTING/CLA; drop IF02 and index.md"
+```
+
+Then the boundary edits (§6.6): a de-link stub whose target ships must be restored, and a live link
+whose target does not ship must be de-linked. Here that was *CLI Reference* in `docs/README.md` and
+`../../CLAUDE.md` in `docs/language-guide/README.md`.
+
+`syntax.md` needs a **three-way merge**, not a hand-pick (§6.8):
+
+```bash
+MB=$(git merge-base main development); D=/tmp/syntax-merge; mkdir -p $D
+git show "$MB":docs/language-guide/syntax.md > $D/base.md
+git show main:docs/language-guide/syntax.md > $D/main.md
+git show development:docs/language-guide/syntax.md > $D/dev.md
+cp $D/dev.md $D/merged.md
+git merge-file -L development -L ancestor -L main $D/merged.md $D/base.md $D/main.md
+# resolve any conflict, then:
+cp $D/merged.md docs/language-guide/syntax.md
+```
+
+Verify against `HEAD`, not the worktree (§6.10):
+
+```bash
+git add -A docs scripts
+git commit -m "uat: docs and check scripts from development" -- docs scripts
+git stash -q -u && python3 scripts/check-docs-boundary.py ; git stash pop -q
 ```
 
 ### Phase 5 — the rest, selectively
 
 ```bash
 git checkout development -- examples                  # additive — keeps main's miscellaneous/*
-git checkout development -- scripts/check-docs-boundary.py scripts/check-no-pinned-versions.py
 git checkout development -- README.md
+git checkout development -- utlx utlx.bat utlx.ps1    # §6.9: main's root wrapper pins cli-1.3.1.jar
 git checkout development -- .github/workflows/        # then delete daemon/IDE/wrapper workflows
 ```
 
