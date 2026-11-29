@@ -1,0 +1,69 @@
+name: "multi_input_syntax_colon_hyphenated_names"
+category: "multi-input"
+description: "B74: hyphenated input names are declarable and referenceable — including a numeric suffix (s2-1) alongside the shorter name it contains (s2)"
+tags: ["multi-input", "hyphen", "syntax", "b74"]
+
+inputs:
+  order-header:
+    format: xml
+    data: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <Header order-id="O-001">
+        <ship-to>Rotterdam</ship-to>
+      </Header>
+
+  line-items:
+    format: json
+    data: |
+      {"rows": [{"sku": "A", "qty-ordered": 2}, {"sku": "B", "qty-ordered": 5}]}
+
+  s2:
+    format: json
+    data: |
+      {"total": 10}
+
+  s2-1:
+    format: json
+    data: |
+      {"total": 25}
+
+transformation: |
+  %utlx 1.0
+  input: order-header xml, line-items json, s2 json, s2-1 json
+  output json
+  ---
+  {
+    // a hyphenated input name, reaching a hyphenated attribute and element
+    orderId: $order-header.Header.@order-id,
+    shipTo: $order-header.Header.ship-to,
+
+    // a second hyphenated input, reaching a hyphenated JSON key
+    firstQty: $line-items.rows[0].qty-ordered,
+
+    // the case worth pinning: `s2` and `s2-1` are BOTH declared, and the longer name must not
+    // be read as `$s2` minus 1. They resolve to different documents.
+    short: $s2.total,
+    withSuffix: $s2-1.total,
+
+    // and the two are distinguishable, so neither shadows the other
+    differ: $s2-1.total - $s2.total
+  }
+
+expected:
+  format: json
+  data: {
+    "orderId": "O-001",
+    "shipTo": "Rotterdam",
+    "firstQty": 2,
+    "short": 10,
+    "withSuffix": 25,
+    "differ": 15
+  }
+
+metadata:
+  author: "UTL-X Team"
+  references: ["docs/bugs-fixed/B74-two-adjacent-expressions-are-accepted-and-all-but-the-last-discarded.md"]
+  notes:
+    - "`s2` / `s2-1` answers the question B74 raised: if `s2` is declared and `s2-1` is not, is `$s2-1` a subtraction? It is not. The lexer's identifier loop claims the hyphen, so `$s2-1` is a single name and an undeclared one reports `Undefined variable: s2-1` rather than silently answering -1. Declaring both, as here, pins that they stay distinct."
+    - "`differ` uses SPACED subtraction between the two inputs, which is the only way to subtract and must keep working after B74."
+    - "Each named input carries its own format: `input: a xml, b json`. A shared trailing format (`input: a, b json`) is a parse error."

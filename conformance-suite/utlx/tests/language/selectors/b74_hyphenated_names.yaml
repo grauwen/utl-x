@@ -1,0 +1,72 @@
+name: "b74_hyphenated_names"
+category: "language/selectors"
+description: "B74: a hyphen is a legal identifier character, so hyphenated XML elements, XML attributes, JSON keys, let bindings and emitted keys all resolve — while spaced subtraction stays arithmetic"
+tags: ["selectors", "hyphen", "xml", "json", "b74"]
+
+input:
+  format: xml
+  data: |
+    <doc content-type="text/xml" xml-lang="en">
+      <my-elem order-id="A1">v</my-elem>
+      <line-item>
+        <unit-price>10</unit-price>
+        <qty-ordered>3</qty-ordered>
+      </line-item>
+    </doc>
+
+transformation: |
+  %utlx 1.0
+  input xml
+  output json
+  ---
+  let my-var = 10
+  let unit-price = $input.doc.line-item.unit-price
+  {
+    // a hyphen in an attribute name
+    contentType: $input.doc.@content-type,
+    xmlLang: $input.doc.@xml-lang,
+
+    // a hyphen in an element name, and in both at once
+    elem: $input.doc.my-elem,
+    orderId: $input.doc.my-elem.@order-id,
+    nested: $input.doc.line-item.qty-ordered,
+
+    // a hyphen in a let binding, including one shadowing a hyphenated path
+    fromLet: my-var,
+    fromHyphenLet: unit-price,
+
+    // SPACED subtraction is arithmetic and always was — this is the pair that matters,
+    // because B74 refuses the unspaced `10-3` that answers -3 instead of 7
+    spacedSubtraction: $input.doc.line-item.unit-price - $input.doc.line-item.qty-ordered,
+    spacedOnLiterals: 5 - 3,
+
+    // a hyphen in a key being WRITTEN, quoted and unquoted
+    "out-key": 1,
+    other-key: 2
+  }
+
+expected:
+  format: json
+  data: {
+    "contentType": "text/xml",
+    "xmlLang": "en",
+    "elem": "v",
+    "orderId": "A1",
+    "nested": 3,
+    "fromLet": 10,
+    "fromHyphenLet": 10,
+    "spacedSubtraction": 7,
+    "spacedOnLiterals": 2,
+    "out-key": 1,
+    "other-key": 2
+  }
+
+metadata:
+  author: "UTL-X Team"
+  references: ["docs/bugs-fixed/B74-two-adjacent-expressions-are-accepted-and-all-but-the-last-discarded.md"]
+  notes:
+    - "B74 made two adjacent top-level expressions a parse error, which is what turns the silent `5-3 => -3` into a diagnostic. The hyphen itself stays a legal identifier character, because JSON keys, XML element and attribute names and YAML keys all permit it and `$input.doc.@content-type` has to mean that attribute."
+    - "`spacedSubtraction` and `spacedOnLiterals` are the guard on the fix: `a - b` is two tokens around a MINUS and must keep answering the difference. `a-b` is one identifier token and must not."
+    - "The lexer's `-` dispatch is context-free — `-` followed by a digit is always a negative number — so `10-3` and `10 -3` are the same token stream. Neither is arithmetic."
+    - "Carried here so ConformanceStrategyParityTest checks it on TEMPLATE, COPY and COMPILED: hyphenated member access and hyphenated let bindings are built from the same AST nodes in the compiled path."
+    - "`orderId` reads an attribute TWO element steps down. That is deliberate and must not be flattened to `$input.doc.@attr` to simplify the fixture: on its first parity run it was the only `$a.b.c.@attr` in 592 fixtures and it failed, exposing EB24 (the engine discarded attributes from any element holding only text). The hyphen was irrelevant to that bug -- it is kept here because keeping it is what closes the corpus hole."
