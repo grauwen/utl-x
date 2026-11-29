@@ -182,9 +182,24 @@ examples/utlx/miscellaneous/*.utlx  (7 files)    examples/utlx/miscellaneous/cus
 | 2 — build files | done | `8002b6de` — 2 files; `include("modules:daemon")` removed |
 | 3 — conformance | done | `4af9d185` — 202 files; `utlx` + `utlxe` |
 | 4 — docs | done | `20725122` (224 files) and `c9b46779` (`syntax.md` merge) |
-| 5 — examples, root files, workflows | **outstanding** | |
-| 6 — the four gates | partially: build + conformance green after Phase 3 | |
-| 7 — prove nothing unwanted arrived | **outstanding** | |
+| 5 — examples, root files, workflows | done | `f9286c5f` — 358 files |
+| 6 — the gates (five, see §6.11) | **all green** | — |
+| 7 — prove nothing unwanted arrived | **passed** | — |
+
+Final gate results on `uat`:
+
+| gate | result |
+|---|---|
+| `./gradlew clean build -x nativeCompile` | 12m 57s — **4898 tests, 0 failures** |
+| `./gradlew :modules:cli:nativeCompile` | 4m 11s — binary verified working |
+| conformance corpus | **591/591**, identical to `development` |
+| `check-docs-boundary.py` | 4/4 at the 26 baseline |
+| `check-no-pinned-versions.py` | clean |
+| `ConformanceStrategyParityTest` (within the build) | 423/423 |
+
+The proposal: **1097 files changed, +115621/−3383, in 6 commits.** Thirteen directories that must
+not ship are at zero tracked files; the two intended exceptions are `books` (main's two PDFs) and
+`proto` (the engine's protobuf contract).
 
 Gates as measured on `uat` after Phase 3: **4898 tests, 0 failures** (not 5093 — see §6.7) and
 **423 parity tests, 0 failures**; `check-docs-boundary.py` 4/4 at the 26 baseline. Build time
@@ -290,6 +305,29 @@ distinguish "the other side never had this" from "the other side removed this on
 `main`'s copy pins `cli-1.3.1.jar`, so on `uat` it fails with *"CLI JAR not found"* — the CB14
 defect, on the file used to test everything by hand. Take `development`'s version, which resolves
 the newest jar.
+
+**6.11 The gate list is five, not four — native compile was missing.**
+AGENTS.md documents `./gradlew build` and treats `nativeCompile` as a separate manual step, so it
+was excluded from every run here. That is right while iterating and wrong for a release candidate:
+the native binary is the artefact a user downloads, and `native-build.yml` ships to `main`. It
+passed (4m 11s), and the binary was then exercised rather than merely built — `--version`,
+a transform, `validate.*`, and `functions --format json` returning 726 entries, that last one
+because resource inclusion is a classic native-image failure and the catalogue is a generated
+resource. Add it to Phase 6.
+
+**6.12 After dropping a module from `settings.gradle.kts`, `gradle clean` can no longer clean it.**
+`modules/daemon/` survived a full `clean build` holding `bin/` and `build/` with no `src/` and
+nothing tracked — Gradle only cleans projects it still knows about, and Phase 2 removed that one.
+The stale `build/test-results/` then inflated any count taken from build output: an aggregation
+reported **5093** tests where the real figure is **4898**, the difference being 195 daemon results
+from a `development` build four days earlier. Delete the directory by hand (`rm -rf modules/daemon`
+— it is gitignored and untracked) and take counts from git, not from `build/`.
+
+**6.13 Conformance does not shrink, and expecting it to was wrong.**
+The plan predicted "fewer conformance tests, because the LSP/daemon/MCP suites are not coming".
+`uat` reports **591/591 — identical to `development`**. `simple-runner.py` only ever ran the
+`conformance-suite/utlx` corpus, which is taken in full; the LSP, daemon-REST and MCP suites have
+their own runners and were never part of that number. Remove the caveat from Phase 6.
 
 **6.10 Git hygiene, learned the hard way.**
 Two mistakes, both avoidable:
