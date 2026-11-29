@@ -145,7 +145,7 @@ null
 
 **Valid identifiers:**
 - Start with letter or underscore
-- Contain letters, digits, underscores
+- Contain letters, digits, underscores **and hyphens**
 - Case-sensitive
 
 ```utlx
@@ -154,25 +154,91 @@ _private       // ✅ Valid
 user123        // ✅ Valid
 camelCase      // ✅ Valid
 snake_case     // ✅ Valid
+content-type   // ✅ Valid — see "Hyphens" below
 ```
 
 **Invalid identifiers:**
 ```utlx
 123name        // ❌ Cannot start with digit
-user-name      // ❌ Hyphens not allowed
 my.variable    // ❌ Dots not allowed
-class          // ❌ Reserved keyword
+if             // ❌ Reserved keyword (see below)
+```
+
+#### Hyphens, and why subtraction needs spaces
+
+A hyphen is an identifier character, so that a path can address the data you actually have:
+JSON keys, XML element and attribute names, and YAML keys may all contain hyphens, and in XML
+they routinely do (`xml-lang`, `content-type`, `data-id`).
+
+```utlx
+$input.my-top.an-item           // the key "an-item"
+$input.doc.@content-type        // the attribute "content-type"
+```
+
+**The consequence: `-` only means subtraction when it has spaces around it.**
+
+```utlx
+$input.total - $input.discount  // subtraction
+$input.total-discount           // ONE name — the key "total-discount"
+```
+
+Given `{"total": 100, "discount": 30}` the second returns `null`, not `70`, because no key is
+called `total-discount`. This is the one place in UTL-X where whitespace changes meaning, and
+it applies to `-` alone — `+`, `*`, `/` and `==` parse the same spaced or tight. Write
+arithmetic spaced and the question never arises; the IDE's Function Builder inserts every
+operator with spaces for exactly this reason.
+
+The reverse is worth knowing too: if the document really does have a `total-discount` key,
+`$input.total-discount` returns it. Hyphenated keys need no special syntax.
+
+For a key that cannot be written as a name at all — one with a space in it, or one that is a
+**reserved word** — use the bracket form:
+
+```utlx
+$input["order id"]       // $input.order id  is a parse error
+$input["true"]           // $input.true      is a parse error
+```
+
+A **reserved word is fine as a property name** — `$input.input`, `$input.doc.return` and
+`$input.map.filter` all read correctly, and `{ input: 1 }` emits `{"input": 1}`. That matters
+because the words are ordinary element names in real documents: `input`/`output` in workflow
+definitions (`<input>` is an HTML element), `return` in tax and financial XML, `map` and
+`filter` anywhere.
+
+The literals `true`, `false` and `null` are the exception, in both directions — `{ true: 1 }`
+and `$input.true` are both parse errors. Reach such a key with brackets:
+
+```utlx
+$input["true"]
 ```
 
 ### Reserved Keywords
 
+A reserved word cannot be used as a **variable name** (`let if = 1` is a parse error). It
+*can* be used as a property name — `$input.input` and `{ input: 1 }` both work — so a document
+element named after one is read normally.
+
+**Language keywords:**
 ```
-and, apply, as, break, case, catch, const, continue,
-default, do, else, false, finally, for, function,
-if, import, in, input, let, match, module, null,
-or, output, return, template, throw, true, try,
-typeof, var, when, while
+apply, as, catch, def, else, false, function, if, import,
+in, input, let, match, null, output, template, true, try
 ```
+
+**Higher-order function keywords:**
+```
+filter, map, reduce
+```
+
+**Format names** (reserved by the `input`/`output` directives):
+```
+auto, avro, csv, jsch, json, odata, osch, proto, tsch, xml, xsd, yaml
+```
+
+> Earlier revisions of this page listed `and`, `break`, `case`, `const`, `continue`,
+> `default`, `do`, `finally`, `for`, `module`, `or`, `return`, `throw`, `typeof`, `var`,
+> `when` and `while` as reserved. They are not — `let case = 1` and `$input.return` both work
+> — and the list omitted the format names, which are. The list above was produced by testing
+> each word rather than by copying one.
 
 ---
 
@@ -314,6 +380,26 @@ $input.items[-1]           // Last element (future)
 $input.items[*]            // All elements
 $input.items.*.price       // All prices
 ```
+
+### Recursive Descent — not supported
+
+```utlx
+$input..name              // ❌ parse error
+$input..@id               // ❌ parse error
+```
+
+These were documented but never built, and **will not be** — see
+[B49](../bugs-fixed/B49-documented-wildcard-and-descent-selectors-are-parse-errors.md) for the
+decision. Writing `..` now reports that by name, with the alternatives. There is no equivalent spelling —
+`.*` selects **one** level only (see [Array Wildcard](#array-wildcard) above), so
+`$input.*.name` finds children and not grandchildren, and no `descendants`-style function
+exists. Reach a nested value by naming its depth:
+
+```utlx
+$input.*.deep.name        // ✅
+```
+
+Tracked as [B49](../bugs-fixed/B49-documented-wildcard-and-descent-selectors-are-parse-errors.md).
 
 ### Predicates
 
@@ -915,8 +1001,12 @@ output json
 **Invalid identifiers:**
 ```utlx
 let 123name = "test"  // ❌ ERROR: Cannot start with digit
-let my-var = 10       // ❌ ERROR: Hyphens not allowed
+let my.var = 10       // ❌ ERROR: Dots not allowed
 ```
+
+Hyphens **are** allowed — `let my-var = 10` is valid. See
+[Hyphens, and why subtraction needs spaces](#hyphens-and-why-subtraction-needs-spaces): the
+cost is that `a-b` is one name, so subtraction must be written `a - b`.
 
 ---
 
@@ -1026,7 +1116,7 @@ let discount = if (quantity > 100) 0.20      // 20% for bulk
 - **Learn data types:** [Data Types Guide](data-types.md)
 - **Master selectors:** [Selectors Guide](selectors.md)
 - **Explore functions:** [Functions Reference](functions.md)
-- **Try examples:** [Examples](../examples/)
+- **Try examples:** [Examples](../examples)
 
 ---
 
