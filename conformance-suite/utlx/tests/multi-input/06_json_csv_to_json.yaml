@@ -80,7 +80,7 @@ expected:
             "ProductID": "PROD001",
             "Name": "Premium Widget",
             "Category": "Hardware",
-            "CostPrice": 15.5,
+            "CostPrice": 15.50,
             "Sales": [
               {
                 "Region": "North",
@@ -119,7 +119,7 @@ expected:
             "ProductID": "PROD003",
             "Name": "Deluxe Tool",
             "Category": "Hardware",
-            "CostPrice": 22,
+            "CostPrice": 22.00,
             "Sales": [
               {
                 "Region": "South",
