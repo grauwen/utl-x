@@ -1,21 +1,39 @@
-# Syncing `development` → `main`: a per-directory decision list
+# Syncing `development` → `main` via `uat`: decisions and execution
 
-**Status:** Plan — written 2026-11-29, nothing executed yet.
-**Why it lives in `devdocs/`:** this is development-only process material and must never reach
-`main` (AGENTS.md, *Documentation: `docs/` vs `devdocs/`*).
-**Scope:** the user's stated target — *core and UTLXe* — not the IDE, not the website, not the book.
+**Status:** plan + recipe. Branch `uat` created 2026-11-29 from `main`; no content moved yet.
+**Why it lives in `devdocs/`:** development-only process material, and it must never reach `main`
+(AGENTS.md, *Documentation: `docs/` vs `devdocs/`*).
+**Scope:** core and UTLXe. Not the IDE, not the daemon, not the website, not the book.
 
 ---
 
-## 1. Where the branches actually stand
+## 1. The branch name: `uat`, because that is what worked last time
 
-Measured, not assumed:
+The previous promotion used a `uat` staging branch, and `main`'s history still shows it:
+
+```
+2026-04-06   1f9e8b41  Merge branch 'development' into uat
+2026-04-07   4115097a  Merge uat into main: UTL-X 1.0.0 release
+```
+
+`uat` was deleted afterwards — correct lifecycle for a staging branch. The name says what the
+branch is *for*: a candidate assembled and **accepted** before it reaches `main`. "Reconcile"
+describes the mechanics instead, and `reconcile/1.4` then sat untouched from September to November
+precisely because nothing in its name implied a finish line. It held **0 commits of its own** and
+was deleted.
+
+Note that `2026-04-06` is also `git merge-base main development` — the last promotion is exactly
+where the branches parted.
+
+---
+
+## 2. Where things stand
 
 | | tip | date | Gradle version |
 |---|---|---|---|
 | `main` | `28cd8c30` CLA update | 2026-11-21 | **1.3.1** |
-| `development` | `716c462b` updated help → demo files | 2026-11-28 | **1.4.4** |
-| `reconcile/1.4` | `cfc55b24` 1.3.1 release prep | 2026-09-01 | 1.3.1 |
+| `development` | `e67670bc` devdocs: per-directory plan | 2026-11-29 | **1.4.4** |
+| `uat` | `28cd8c30` (= main) | created 2026-11-29 | 1.3.1 |
 
 ```
 $ git merge-base main development
@@ -25,12 +43,9 @@ $ git rev-list --left-right --count main...development
 300     1009
 ```
 
-**The branches forked on 2026-04-06 — nearly eight months ago**, and each has had real work
-since: 300 commits on `main`, 1009 on `development`.
+Eight months of divergence, 300 commits on `main`, 1009 on `development`.
 
-### The 300 "main-only" commits are not a problem
-
-They are distinct SHAs, but their *content* is already on `development`:
+### `main`'s 300 commits are history, not lost work
 
 ```
 $ comm -23 <(git ls-tree -r --name-only main        | grep ^docs/bugs-fixed/ | xargs -n1 basename | sort) \
@@ -38,181 +53,245 @@ $ comm -23 <(git ls-tree -r --name-only main        | grep ^docs/bugs-fixed/ | x
 (empty)
 ```
 
-**Zero** bug reports exist on `main` and not on `development`; `development` has **91** more. Spot
-check: B27 (XML prolog/epilog crash), fixed on `main` in that window, is present on both. So
-`development` is a content superset, and the 300 commits are history, not lost work.
+**Zero** bug reports exist on `main` and not `development`; `development` has **91** more. B27,
+fixed on `main` during the divergence, is present on both. So the content was carried across; only
+the commits differ. **Do not `git merge development`** — with 1009 commits and a partial scope it
+is unreviewable, and most of `development` must not ship.
 
-### `reconcile/1.4` is stale and should not be the base
+### Only 22 files exist on `main` and not on `development`
 
-It has **0 commits of its own** — it is a pointer at `main` as of 2026-09-01 — and `main` has
-moved **6 commits** since:
+Each decided, in §4.
+
+### `main` is already clean of everything that must not ship
+
+`modules/daemon`, `conformance-suite/{lsp,daemon-rest-api,mcp-server,theia-extension,ide-udm}` and
+`devdocs` are all **absent** on `main`. Nothing has to be deleted to keep them out.
+
+### Two things found by inspection, both important
+
+**UTLXe has never shipped to `main`.** `main`'s `modules/` contains only `analysis`, `cli`, `core`.
+So `modules/engine` and `modules/bundle` are **additions**, not updates — this promotion is the
+first time the production runtime reaches `main` at all.
+
+**`main`'s `settings.gradle.kts` is already inconsistent.** It declares
+
+```kotlin
+include("modules:daemon")   // directory ABSENT on main
+include("modules:engine")   // directory ABSENT on main
+```
+
+so it references two modules `main` does not contain. Taking `development`'s settings file and
+adding `engine` + `bundle` fixes half of that; the `modules:daemon` include must be **deleted**,
+because the daemon is not coming.
+
+---
+
+## 3. Per-directory decisions
+
+### Ships — the product
+
+| path | main | dev | note |
+|---|---|---|---|
+| `modules/core` | ✓ | ✓ | the language: lexer, parser, interpreter, UDM, semantic validation |
+| `modules/cli` | ✓ | ✓ | the `utlx` binary |
+| `modules/analysis` | ✓ | ✓ | type inference, schema analysis |
+| `modules/engine` | — | ✓ | **new on main** — UTLXe, the production runtime |
+| `modules/bundle` | — | ✓ | **new on main** — `modules:engine` declares `implementation(project(":modules:bundle"))`; omitting it breaks the engine build |
+| `stdlib` | 153 | 171 | 700 functions + 26 aliases |
+| `formats` | 67 | 79 | xml json csv yaml xsd jsch avro protobuf odata osch tsch |
+| `schema` | 8 | 8 | USDL, schema serializers |
+| `proto` | — | 1 | the engine's stdio protobuf contract |
+| `gradle`, `tools`, `THIRD-PARTY-LICENSES` | ✓ | ✓ | build infrastructure, licence compliance |
+
+### Ships, with editing
+
+| path | note |
+|---|---|
+| `docs` | take **additively** — `main` has files worth keeping (§4). Then `scripts/check-docs-boundary.py` must pass: no `docs/` → `devdocs/` link, or it is silently broken on `main`. |
+| `conformance-suite/utlx`, `conformance-suite/utlxe` | the two suites that test shipped code. **Not** `lsp/`, `daemon-rest-api/`, `mcp-server/`, `theia-extension/`, `ide-udm/`. |
+| `settings.gradle.kts` | take, then **delete `include("modules:daemon")`**. |
+| `scripts` | selectively. `check-docs-boundary.py` and `check-no-pinned-versions.py` must come; daemon/IDE drivers must not. |
+| `.github` | selectively. JVM/conformance and docs-boundary ship; wrapper CI only if `wrappers/` ships. |
+| root files | `build.gradle.kts`, `gradle.properties`, `gradlew*`, `README.md` yes. `CONTRIBUTING.md` / `CLA.md` keep **main's** (§4). |
+
+### Does not ship
+
+| path | dev files | reason |
+|---|---|---|
+| `devdocs` | 385 | **never** — hard rule, enforced in CI |
+| `modules/daemon` | — | `utlxd` (LSP + REST) does not ship on `main` |
+| `theia-extension`, `vscode-extension`, `playwright-mcp-server`, `utlxe-ui` | 171 | IDE and UI; IB/IF stay in `devdocs` |
+| `mcp-server` | 43 | daemon-adjacent |
+| `website` | 745 | published separately |
+| `books` | 230 | *"later I'll publish the book manually back to main"* — out of scope. `main` already has two PDFs; leave them. |
+| `test-corpora`, `test-data`, `vendor` | 85 | large fixtures / scratch |
+
+### Open — your call, defaults marked
+
+1. **`deploy/` (47 files)** — Azure Marketplace templates, Bicep, GCP terraform, submission history with SHA-256 digests. `main` is public. **Default: do not ship.**
+2. **`wrappers/` (40 files)** — the .NET and Go clients customers embed; arguably product. But their CI has never run green against 1.4.4 (the `UTLXE_JAR_PATH` pin, CB14/IB09). **Ship only after one green run.**
+3. **`AGENTS.md`** — useful to contributors, but it documents `devdocs/`, the IDE and the daemon, none of which `main` will contain. Ship trimmed, or not at all.
+4. **`examples/`** — 780 vs 454. Anything using `validate.*` needs `%utlx 1.1`; IDE/daemon workflows do not belong. Filter, do not copy wholesale.
+5. **Version** — this makes `main` **1.4.x**, which lifts the ceiling recorded in AGENTS.md *Versioning: stay on 1.4.x*. Once `main` catches up, 1.5.0 becomes available for the next breaking change.
+
+---
+
+## 4. The 22 `main`-only files, each decided
 
 ```
-$ git log --oneline $(git merge-base main reconcile/1.4)..main
-28cd8c30 CLA update
-41985e3d Update syntax.md
-7976db42 Update syntax.md
-c8c2ca19 Update CONTRIBUTING.md
-11c8f933 Update CONTRIBUTING.md
-fbd3b90b Update CONTRIBUTING.md
+$ comm -23 <(git ls-tree -r --name-only main | sort) <(git ls-tree -r --name-only development | sort)
 ```
 
-Branching again from today's `main` is correct. Keep `reconcile/1.4` for reference or delete it;
-it carries nothing.
+**Keep** — an additive `git checkout development -- docs examples` preserves these automatically:
 
-### The three files that a naive merge would destroy
+```
+books/UTL-X One Language All Formats.pdf        books/UTLXe on Azure.pdf
+conformance-suite/.github/workflows/release.yml
+conformance-suite/utlx/validation-tests/level1-syntax/missing_comma_in_object.yaml
+docs/examples/README.md                          docs/examples/idoc/IDOC-meta-data.md
+docs/examples/idoc/sap-idoc-integration-study.md docs/images/utlx-icon.png
+examples/json/array-schema.json                  examples/json/expected-output.json
+examples/json/generated-schema.json              examples/json/wrong-expected-output.json
+examples/utlx/miscellaneous/*.utlx  (7 files)    examples/utlx/miscellaneous/customer.xsd
+```
 
-Those 6 commits touched exactly three files, and **all three differ from `development`**:
+**Delete** — two exceptions:
+
+| file | why |
+|---|---|
+| `docs/features/IF02-ide-xslt-migration-assistant.md` | an **IF** doc, which belongs in `devdocs/`. `development` already has it at `devdocs/features/IF02-…`. `main`'s copy predates the boundary rule. |
+| `docs/index.md` | `development` replaced it with `docs/README.md` — 214 lines against main's 50. No site config exists in either branch (no mkdocs/_config), nothing links to `index.md`, and GitHub renders `README.md` when browsing `docs/`. |
+
+**Keep `main`'s version** — the three files edited *after* the branch point:
 
 | file | main vs development |
 |---|---|
-| `CLA.md` | differs |
-| `CONTRIBUTING.md` | +63 / −77 |
-| `docs/language-guide/syntax.md` | +188 / −53 |
-
-`CONTRIBUTING.md` and `CLA.md`: **main wins** — they are the newer, deliberate edits.
-`docs/language-guide/syntax.md`: **needs a real merge, not a side.** `development` legitimately
-documents `%utlx 1.1` syntax that `main` has never seen, while `main` carries later editorial
-fixes. Diff it by hand.
+| `CLA.md` | differs → keep main's |
+| `CONTRIBUTING.md` | +63 / −77 → keep main's |
+| `docs/language-guide/syntax.md` | +188 / −53 → **merge by hand**: `development` adds `%utlx 1.1` syntax `main` has never seen, `main` has later editorial fixes |
 
 ---
 
-## 2. Creating the branch
+## 5. Execution
+
+### The mechanic that matters
+
+`git checkout development -- <dir>` **adds and overwrites; it never deletes.** A file on `main`
+but not `development` survives silently. So there are two different operations:
 
 ```bash
-# 1. make sure local main is current
-git fetch origin
-git switch main
-git pull --ff-only origin main
+# EXACT: make the path identical to development (use for code)
+take() { rm -rf "$1" && git checkout development -- "$1" && git add -A "$1"; }
 
-# 2. branch from today's main — NOT from reconcile/1.4
-git switch -c reconcile/1.4.4 main
-
-# 3. push it so the work is recoverable from the start
-git push -u origin reconcile/1.4.4
+# ADDITIVE: overlay development, keeping main-only files (use for docs, examples)
+git checkout development -- <dir>
 ```
 
-`reconcile/1.4.4` matches the existing `reconcile/1.4` naming and states which development version
-is being reconciled in.
-
-**Do not** `git merge development` into it. With an eight-month fork and 1009 commits, that merge
-is unreviewable, and the point of this exercise is that only part of `development` belongs on
-`main`. Bring content over per directory instead:
+### Phase 0 — a recoverable point
 
 ```bash
-# per directory, from the branch:
-git checkout development -- <path>        # take development's version wholesale
-git diff main development -- <path>       # inspect before deciding
+git switch uat
+git status --porcelain          # must be empty
+git tag uat-start               # undo: git reset --hard uat-start
 ```
 
----
-
-## 3. The per-directory decision list
-
-Counts are tracked files per branch, measured with `git ls-tree -r --name-only`.
-
-### Ships to main — the product
-
-| directory | main | dev | decision |
-|---|---|---|---|
-| `modules/core` | — | — | **take** — the language: lexer, parser, interpreter, UDM, semantic validation |
-| `modules/cli` | — | — | **take** — the `utlx` binary |
-| `modules/engine` | — | — | **take** — UTLXe, the production runtime |
-| `modules/analysis` | — | — | **take** — type inference, schema analysis |
-| `modules/bundle` | — | — | **take** — `modules:engine` declares `implementation(project(":modules:bundle"))`; dropping it breaks the engine build |
-| `stdlib` | 153 | 171 | **take** — 700 functions + 26 aliases |
-| `formats` | 67 | 79 | **take** — xml json csv yaml xsd jsch avro protobuf odata osch tsch |
-| `schema` | 8 | 8 | **take** — USDL, schema serializers |
-| `proto` | 0 | 1 | **take** — the engine's stdio protobuf contract |
-| `examples` | 454 | 780 | **take** — but see *Examples* below |
-| `gradle`, `tools` | 2, 1 | 2, 1 | **take** — build infrastructure |
-| `THIRD-PARTY-LICENSES` | 3 | 3 | **take** — license compliance |
-
-### Ships, with editing required
-
-| directory | main | dev | decision |
-|---|---|---|---|
-| `docs` | 86 | 255 | **take, then run the boundary linter.** `scripts/check-docs-boundary.py` must pass: no file under `docs/` may link into `devdocs/`, or the link is silently broken on `main`. `main` accumulated 22 such links before that rule existed. Resolve `syntax.md` by hand (above). |
-| `conformance-suite` | 371 | 685 | **take `utlx/` and `utlxe/`; leave `lsp/`, `daemon-rest-api/`, `mcp-server/`, `theia-extension/`, `ide-udm/`.** The last four test the daemon and IDE, which do not ship on `main`. |
-| `scripts` | 30 | 37 | **take selectively.** `check-docs-boundary.py` and `check-no-pinned-versions.py` must come. Scripts that drive the daemon or IDE must not. |
-| `.github` | 7 | 12 | **take selectively.** The JVM/conformance and docs-boundary workflows ship. Wrapper CI ships only if `wrappers/` does. |
-| root files | 20 | 29 | **take selectively.** `build.gradle.kts`, `settings.gradle.kts`, `README.md`, `LICENSE` yes. `CONTRIBUTING.md`/`CLA.md` keep **main's**. `AGENTS.md` references `devdocs/` paths — decide whether it ships at all (see *Open questions*). |
-
-### Does not ship — development only
-
-| directory | dev | reason |
-|---|---|---|
-| `devdocs` | 385 | **Never.** Hard rule in AGENTS.md, enforced in CI. |
-| `theia-extension` | 137 | The IDE does not ship on `main` (AGENTS.md: IB/IF stay in devdocs). |
-| `vscode-extension` | 11 | Same. |
-| `playwright-mcp-server` | 17 | Demo/test tooling for the IDE. |
-| `utlxe-ui` | 6 | The Admin UI image is built and published separately. |
-| `mcp-server` | 43 | Daemon-adjacent; the daemon does not ship on `main`. |
-| `modules/daemon` | — | `utlxd` (LSP + REST) — explicitly does not ship on `main`. |
-| `website` | 745 | Published separately; 745 files of site build would swamp the repo. |
-| `books` | 230 | The user's standing instruction: *"later I'll publish the book manually back to main"* — not part of this sync. |
-| `test-corpora` | 72 | Large third-party corpora; keep out unless a shipped test needs them. |
-| `test-data` | 12 | Scratch fixtures. |
-| `vendor` | 1 | Vendored artefact; check what it is before shipping. |
-
----
-
-## 4. Open questions — yours to decide, not mine
-
-1. **`deploy/` (47 files).** The Azure Marketplace templates, Bicep, GCP terraform and the
-   acceptance script. `main` is the public AGPL repo. Publishing the offer's internals — plan
-   definitions, `createUiDefinition.json`, submission history with SHA-256 digests — may or may
-   not be wanted in public. **Default: do not ship**, pending your call.
-2. **`wrappers/` (40 files).** The .NET and Go clients customers embed. They are arguably product,
-   not tooling, so they probably *should* ship — but their CI has never run green against 1.4.4
-   (the `UTLXE_JAR_PATH` pin, CB14/IB09). **Ship only after one green run.**
-3. **`AGENTS.md`.** Useful to contributors, but it describes `devdocs/`, the IDE and the daemon —
-   things `main` will not contain. Either ship a trimmed version or leave it out.
-4. **`examples/`.** 780 files on `development` vs 454 on `main`. Any example using `validate.*`
-   requires `%utlx 1.1`; any example of an IDE or daemon workflow does not belong. Needs a pass,
-   not a wholesale copy.
-5. **Version number.** Merging this makes `main` **1.4.x** (currently 1.3.1). That also lifts the
-   constraint recorded in AGENTS.md *Versioning: stay on 1.4.x* — the ceiling exists because
-   `main` was on 1.3.x, so once `main` catches up, 1.5.0 becomes available for the next breaking
-   change.
-
----
-
-## 5. Verification before the branch is merged
-
-Nothing here is finished until all of these pass **on the reconcile branch**:
+### Phase 1 — code, exactly
 
 ```bash
-./gradlew build -x :modules:cli:nativeCompile      # all module tests
-cd conformance-suite && python3 utlx/runners/cli-runner/simple-runner.py
-python3 scripts/check-docs-boundary.py             # no docs/ → devdocs/ links
-python3 scripts/check-no-pinned-versions.py        # no restated versions
+take modules/core
+take modules/cli
+take modules/analysis
+take modules/engine            # new on main
+take modules/bundle            # new on main
+take stdlib
+take formats
+take schema
+take proto
+take gradle
+take tools
+take THIRD-PARTY-LICENSES
+git commit -m "uat: core, cli, analysis, engine, bundle, stdlib, formats, schema from development"
 ```
 
-On `development` as of 2026-11-28 those stand at **5093 JVM tests / 0 failures**, **591/591
-conformance**, docs linter at its 26-link baseline, and the version check clean. The reconcile
-branch must match, with two differences expected and acceptable:
+### Phase 2 — build files, daemon removed, then PROVE it compiles
 
-- fewer conformance tests, because the LSP/daemon/MCP suites are not coming;
-- a lower docs broken-link baseline, because `docs/` will be smaller — re-baseline it, do not
-  raise it.
+```bash
+git checkout development -- build.gradle.kts settings.gradle.kts gradle.properties gradlew gradlew.bat
+# delete this line from settings.gradle.kts — the module is not coming:
+#   include("modules:daemon")  // UTLXD - unified daemon with LSP + REST API + CLI
+./gradlew build -x :modules:cli:nativeCompile
+git commit -am "uat: build files; drop modules:daemon from settings (daemon does not ship on main)"
+```
 
-**Run the gates serially.** The conformance runner shells out to `./utlx`, so a concurrent Gradle
-build replaces the jar mid-run and produces failures that mean nothing (this cost a retracted
-127-failure report on 2026-11-26). The same applies to a running `utlxd`: rebuilding its jar
+**Stop here if it does not compile.** Everything after is docs and fixtures; there is no value in
+layering them onto a broken build.
+
+### Phase 3 — conformance
+
+```bash
+take conformance-suite/utlx
+git checkout development -- conformance-suite/utlxe \
+    conformance-suite/requirements.txt conformance-suite/test-case-schema.json \
+    conformance-suite/CONFORMANCE-SUITES.md
+cd conformance-suite && python3 utlx/runners/cli-runner/simple-runner.py; cd ..
+git add -A conformance-suite && git commit -m "uat: conformance utlx + utlxe suites"
+```
+
+### Phase 4 — docs, additively, then the four decisions
+
+```bash
+git checkout development -- docs                      # NO rm -rf
+git checkout main -- CONTRIBUTING.md CLA.md           # main wins
+git rm -q docs/features/IF02-ide-xslt-migration-assistant.md
+git rm -q docs/index.md
+git diff main development -- docs/language-guide/syntax.md    # merge by hand
+python3 scripts/check-docs-boundary.py                # expect a LOWER baseline — re-baseline, never raise
+git add -A docs && git commit -m "uat: docs; keep main's CONTRIBUTING/CLA; drop IF02 and index.md"
+```
+
+### Phase 5 — the rest, selectively
+
+```bash
+git checkout development -- examples                  # additive — keeps main's miscellaneous/*
+git checkout development -- scripts/check-docs-boundary.py scripts/check-no-pinned-versions.py
+git checkout development -- README.md
+git checkout development -- .github/workflows/        # then delete daemon/IDE/wrapper workflows
+```
+
+### Phase 6 — all four gates, SERIALLY
+
+```bash
+./gradlew build -x :modules:cli:nativeCompile
+cd conformance-suite && python3 utlx/runners/cli-runner/simple-runner.py; cd ..
+python3 scripts/check-docs-boundary.py
+python3 scripts/check-no-pinned-versions.py
+```
+
+Serially, not in parallel. The conformance runner shells out to `./utlx`, so a concurrent Gradle
+build replaces the jar mid-run and produces failures that mean nothing — this cost a retracted
+127-failure report on 2026-11-26. The same hazard applies to a running `utlxd`: rebuilding its jar
 under a live JVM kills it with `NoClassDefFoundError`.
 
----
+On `development` these stand at **5093 JVM tests / 0 failures**, **591/591 conformance**, docs
+linter at its 26-link baseline, version check clean. `uat` should match, with two expected
+differences: fewer conformance tests (the LSP/daemon/MCP suites are not coming) and a lower
+docs broken-link baseline (`docs/` is smaller).
 
-## 6. Suggested order of work
+### Phase 7 — prove nothing unwanted came along
 
-1. Branch `reconcile/1.4.4` from `main`; push it.
-2. Take the unambiguous code directories: `modules/{core,cli,engine,analysis,bundle}`, `stdlib`,
-   `formats`, `schema`, `proto`, `gradle`, `tools`, `THIRD-PARTY-LICENSES`.
-3. Take `build.gradle.kts` + `settings.gradle.kts`, then get it **compiling** before anything else.
-4. Take `conformance-suite/utlx` + `utlxe`; get the suite green.
-5. Take `docs`, resolve `syntax.md` by hand, keep main's `CONTRIBUTING.md`/`CLA.md`, run the
-   boundary linter and re-baseline.
-6. Take `examples` with a filtering pass; take the two `scripts/check-*.py`.
-7. Decide the four open questions above.
-8. Run all four gates serially, then open the PR `reconcile/1.4.4` → `main`.
+```bash
+for p in devdocs theia-extension vscode-extension mcp-server modules/daemon website \
+         test-corpora test-data vendor utlxe-ui playwright-mcp-server; do
+  printf "%-24s %s\n" "$p" "$(git ls-files "$p" | wc -l)"      # every one must be 0
+done
+git diff --stat main uat | tail -1                              # the size of the proposal
+```
+
+### Then
+
+```bash
+git push -u origin uat
+# open the PR uat → main, titled like the precedent:
+#   Merge uat into main: UTL-X 1.4.4 release
+# after merging, delete uat — as was done in April
+```
