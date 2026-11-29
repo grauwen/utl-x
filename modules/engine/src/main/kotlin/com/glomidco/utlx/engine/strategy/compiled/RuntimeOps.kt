@@ -214,7 +214,16 @@ object RuntimeOps {
     @JvmStatic
     fun unwrapXmlTextNode(value: UDM): UDM {
         if (value is UDM.Object && value.properties.size == 1 && value.properties.containsKey("_text")) {
-            return value.properties["_text"] ?: value
+            // EB24: an element carrying ATTRIBUTES must not be unwrapped, or the attributes are
+            // discarded along with the wrapper and `$input.doc.item.@id` answers null. The
+            // interpreter has always had this condition; this copy did not, while its comment
+            // claimed the two matched. `xmlns` declarations do not count as attributes worth
+            // keeping an element wrapped for -- `<e xmlns="urn:x">text</e>` still unwraps -- which
+            // is why the filter is here rather than a plain `attributes.isEmpty()`.
+            val nonXmlnsAttributes = value.attributes.filterKeys { !it.startsWith("xmlns") && it != "xmlns" }
+            if (nonXmlnsAttributes.isEmpty()) {
+                return value.properties["_text"] ?: value
+            }
         }
         return value
     }
