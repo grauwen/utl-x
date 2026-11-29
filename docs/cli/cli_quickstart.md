@@ -34,8 +34,8 @@ This will:
 After building, try this example:
 
 ```bash
-# Using JAR
-java -jar modules/cli/build/libs/cli-1.4.0.jar \
+# Using the ./utlx wrapper, which resolves the newest cli-*.jar
+./utlx \
     transform \
     examples/cli-test/input.json \
     examples/cli-test/transform.utlx \
@@ -77,8 +77,8 @@ output json
 
 ### 3. Run transformation
 ```bash
-# Using JAR
-java -jar modules/cli/build/libs/cli-1.4.0.jar \
+# Using the ./utlx wrapper, which resolves the newest cli-*.jar
+./utlx \
     transform input.xml transform.utlx -o output.json
 
 # Using helper script (after build)
@@ -183,7 +183,7 @@ utlx transform mydata.xml script.utlx
 2. Create batch file in PATH:
 ```batch
 @echo off
-java -jar C:\path\to\utl-x\modules\cli\build\libs\cli-1.4.0.jar %*
+call C:\path\to\utl-x\utlx.bat %*
 ```
 
 ## Troubleshooting
@@ -212,7 +212,7 @@ utlx transform input.dat script.utlx --input-format xml
 
 ### Debug mode
 ```bash
-java -Dutlx.debug=true -jar modules/cli/build/libs/cli-1.4.0.jar \
+java -Dutlx.debug=true -jar "$(ls -t modules/cli/build/libs/cli-*.jar | head -n 1)" \
     transform input.xml script.utlx
 ```
 

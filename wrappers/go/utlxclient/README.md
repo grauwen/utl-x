@@ -118,7 +118,8 @@ client.LoadTransformation("order-transform", newUtlxSource, "TEMPLATE")
 ./gradlew :modules:engine:jar
 
 # Run tests
-export UTLXE_JAR_PATH=../../modules/engine/build/libs/utlxe-1.4.0.jar
+# Absolute, because the `cd` below would leave a relative path dangling
+export UTLXE_JAR_PATH="$(ls -t "$PWD"/modules/engine/build/libs/utlxe-*.jar | head -n 1)"
 cd wrappers/go/utlxclient
 go test -v ./...
 ```

@@ -33,7 +33,11 @@ echo "✅ CLI build successful"
 
 # Test the functions command
 echo "4. Testing functions command..."
-java -jar modules/cli/build/libs/cli-1.4.0.jar functions --help || {
+# CB15: resolve the newest jar rather than naming a version — a pinned name dies at every
+# bump and silently runs the previous build until it does. The manifest carries the version.
+CLI_JAR="$(ls -t modules/cli/build/libs/cli-*.jar 2>/dev/null | head -n 1)"
+[ -n "$CLI_JAR" ] || { echo "no cli-*.jar — run ./gradlew :modules:cli:jar" >&2; exit 1; }
+java -jar "$CLI_JAR" functions --help || {
     echo "❌ Functions command failed"
     exit 1
 }
@@ -44,6 +48,6 @@ echo ""
 echo "🎉 All tests passed! Standard library successfully integrated into UTL-X CLI and interpreter."
 echo ""
 echo "Try these commands:"
-echo "  java -jar modules/cli/build/libs/cli-1.4.0.jar functions"
-echo "  java -jar modules/cli/build/libs/cli-1.4.0.jar functions --module string"
-echo "  java -jar modules/cli/build/libs/cli-1.4.0.jar functions --search date"
+echo "  ./utlx functions"
+echo "  ./utlx functions --module string"
+echo "  ./utlx functions --search date"

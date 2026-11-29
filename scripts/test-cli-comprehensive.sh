@@ -60,7 +60,10 @@ cleanup() {
 trap cleanup EXIT
 
 # Check if CLI is built
-CLI_JAR="modules/cli/build/libs/cli-1.4.0.jar"
+# CB15: resolve the newest jar rather than naming a version — a pinned name dies at every
+# bump and silently runs the previous build until it does. The manifest carries the version.
+CLI_JAR="$(ls -t modules/cli/build/libs/cli-*.jar 2>/dev/null | head -n 1)"
+[ -n "$CLI_JAR" ] || { echo "no cli-*.jar in modules/cli/build/libs — run ./gradlew :modules:cli:jar" >&2; exit 1; }
 if [ ! -f "$CLI_JAR" ]; then
     echo -e "${RED}Error: CLI JAR not found. Run ./scripts/build-cli.sh first${NC}"
     exit 1
@@ -76,7 +79,13 @@ print_test "Version command"
 java -jar "$CLI_JAR" version > "$TEST_DIR/version.txt"
 # The banner has always been "UTL-X CLI v<version>" (Main.kt), so the old expectation never
 # matched and this suite aborted at its first assertion (set -e). Corrected 2026-11-14.
-assert_contains "$TEST_DIR/version.txt" "UTL-X CLI v1.4.0"
+#
+# CB15: the version itself was still pinned here -- "UTL-X CLI v1.4.0" -- so the 2026-11-14 fix
+# repaired the prefix and left the number to rot, and this assertion failed from 1.4.1 onward.
+# What the banner owes the caller is that it reports A version, not which one; the release
+# number lives in build.gradle.kts and reaches the banner through the jar manifest. Same shape
+# as the LSP handshake fixture, which asserts `contains: ["1."]` for the same reason.
+assert_contains "$TEST_DIR/version.txt" "UTL-X CLI v1."
 assert_success "Version command failed"
 echo ""
 

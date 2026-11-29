@@ -86,7 +86,7 @@ mcp-server/
 - Node.js 18+
 - Built MCP Server: `mcp-server/dist/index.js`
 - Running daemon with REST API on port 7779
-- Built daemon JAR: `modules/daemon/build/libs/utlxd-1.4.0.jar`
+- A built daemon JAR in `modules/daemon/build/libs/` (`utlxd-*.jar`)
 
 ### Quick Start
 
@@ -119,7 +119,7 @@ cd ../../
 ./gradlew :modules:server:jar
 
 # 2. Start daemon with REST API
-java -jar modules/daemon/build/libs/utlxd-1.4.0.jar start \
+java -jar "$(ls -t modules/daemon/build/libs/utlxd-*.jar | head -n 1)" start \
   --daemon-rest --daemon-rest-port 7779 &
 
 # 3. Build MCP server
@@ -293,7 +293,7 @@ Start the daemon with REST API:
 
 ```bash
 cd ../../
-java -jar modules/daemon/build/libs/utlxd-1.4.0.jar start \
+java -jar "$(ls -t modules/daemon/build/libs/utlxd-*.jar | head -n 1)" start \
   --daemon-rest --daemon-rest-port 7779
 ```
 

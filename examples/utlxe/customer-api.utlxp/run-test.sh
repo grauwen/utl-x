@@ -14,10 +14,15 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-ENGINE_JAR="$PROJECT_ROOT/modules/engine/build/libs/utlxe-1.4.0.jar"
+# CB15: resolve the newest jar; a pinned name dies at every bump.
+ENGINE_JAR="$(ls -t "$PROJECT_ROOT"/modules/engine/build/libs/utlxe-*.jar 2>/dev/null | head -n 1)"
+[ -n "$ENGINE_JAR" ] || { echo "no utlxe-*.jar — run ./gradlew :modules:engine:jar" >&2; exit 1; }
 BUNDLE="$SCRIPT_DIR"
 TEST_INPUT="$SCRIPT_DIR/transformations/normalize-order/test-input.json"
 
+# The engine takes --admin-port, not --port; `--port` makes it exit with
+# "Unknown argument", and because stderr is discarded below that surfaced only as an
+# empty OUTPUT and a jq failure. Found by running the script, not by reading it.
 # Find a free port starting from 18090
 PORT=18090
 
@@ -39,13 +44,13 @@ if [ "${1:-}" = "--interactive" ]; then
     echo ""
 
     # Send test message first, then hand over stdin to the terminal
-    (jq -c . "$TEST_INPUT"; cat) | java -jar "$ENGINE_JAR" --bundle "$BUNDLE" --port $PORT
+    (jq -c . "$TEST_INPUT"; cat) | java -jar "$ENGINE_JAR" --bundle "$BUNDLE" --admin-port $PORT
 else
     echo "Running customer-api example (single-shot)..."
     echo ""
 
     # Compact the test input to a single line and pipe it in
-    OUTPUT=$(jq -c . "$TEST_INPUT" | java -jar "$ENGINE_JAR" --bundle "$BUNDLE" --port $PORT 2>/dev/null)
+    OUTPUT=$(jq -c . "$TEST_INPUT" | java -jar "$ENGINE_JAR" --bundle "$BUNDLE" --admin-port $PORT 2>/dev/null)
 
     echo "$OUTPUT" | jq .
     echo ""
