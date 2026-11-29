@@ -439,14 +439,6 @@ and **the conformance suite exercises only the interpreted path**. Fold them int
 file are closest; note that `CONTRIBUTING.md` is *itself* a two-edition file whose editions
 diverged on both branches independently, which is why this is not a cherry-pick.
 
-**6.16 The docs linter passes when run from the wrong directory.**
-
-`check-no-pinned-versions.py` has a real root check and exits 2. `check-docs-boundary.py` prints
-`docs/ not found - run from the repository root` and exits **0** — so from any other directory it
-looks like a pass having verified nothing. In CI, or in a chained `&&`, that is indistinguishable
-from success. Same shape as the conformance runner's `--show-failures`, which replays the previous
-run instead of running anything. One line (`return 1`); not yet fixed.
-
 **6.10 Git hygiene, learned the hard way.**
 Two mistakes, both avoidable:
 
