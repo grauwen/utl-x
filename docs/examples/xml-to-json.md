@@ -278,7 +278,7 @@ output json
 
 ---
 
-## Example 5: Nested Structure with Functions
+## Example 5: Template Matching
 
 ### Input XML
 
@@ -310,19 +310,24 @@ output json
 input xml
 output json
 ---
-{
+
+template match="Library" {
   library: {
-    books: $input.Library.Book |> map(book => {
-      isbn: book.@isbn,
-      year: parseNumber(book.@year),
-      title: book.Title,
-      author: {
-        name: book.Author.Name,
-        country: book.Author.Country
-      },
-      price: parseNumber(book.Price)
-    })
+    books: apply(Book)
   }
+}
+
+template match="Book" {
+  isbn: $isbn,
+  year: parseNumber($year),
+  title: Title,
+  author: apply(Author),
+  price: parseNumber(Price)
+}
+
+template match="Author" {
+  name: Name,
+  country: Country
 }
 ```
 
@@ -636,9 +641,9 @@ utlx transform $input.xml transform.utlx --pretty
 ## Next Steps
 
 - 📖 [JSON to XML Examples](json-to-xml.md)
-- 🔧 [Function Reference](../reference/stdlib-reference.md)
+- 🔧 Function Reference *(development branch)*
 - 💡 [More Examples](cookbook.md)
-- 📚 [Language Guide](../language-guide/)
+- 📚 [Language Guide](../language-guide)
 
 ---
 

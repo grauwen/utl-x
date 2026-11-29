@@ -19,33 +19,38 @@ Welcome to the UTL-X Language Guide. This documentation covers all aspects of th
 
 ### Advanced Features
 
-- [Multiple Inputs and Outputs](multiple-inputs-outputs.md) - Combine data from multiple sources
+- ⭐ [Multiple Inputs and Outputs](multiple-inputs-outputs.md) - **NEW: Combine data from multiple sources**
+- [Templates](templates.md) - Declarative transformation templates
+- ⭐ [Validation Rules](validation-rules.md) - **NEW (`%utlx 1.1`): semantic validation with `validate.*` and routing on the verdict**
 
-## Supported Formats
+## Format Support
 
-**Tier 1 — Data formats:** XML, JSON, CSV, YAML, OData
+- [XML Format](../formats/xml.md)
+- [JSON Format](../formats/json.md)
+- [CSV Format](../csv/csv.md)
+- [YAML Format](../yaml/yaml.md)
+- [Custom Formats](../formats/custom-format.md)
 
-**Tier 2 — Schema formats:** XSD, JSCH (JSON Schema), Avro, Protobuf, OSCH (OData/EDMX), TSCH (Table Schema)
+## Feature Status
 
-## Implemented Features
+### ✅ Implemented Features
 
 - **Single Input/Output** - Full support
-- **Multiple Named Inputs** - [Documentation](multiple-inputs-outputs.md)
-- **Per-Input Format Options** - Supported
-- **Encoding Detection** - Per-input support
+- **Multiple Named Inputs** - ✅ **NEW (2025-10-21)** - [Documentation](multiple-inputs-outputs.md)
+- **Per-Input Format Options** - ✅ Supported
+- **Encoding Detection** - ✅ Per-input support
 - **Functional Operators** - map, filter, reduce, pipe
 - **Let Bindings** - Variable declarations
 - **Conditional Expressions** - if/else
 - **Lambda Functions** - Anonymous functions
-- **Pattern Matching** - match expressions
-- **Spread Operator** - Object and array spread
-- **652 Stdlib Functions** - [Reference](../stdlib/stdlib-complete-reference.md)
-- **Identity Mode** - `cat data.xml | utlx` (format conversion without a script)
-- **All 11 formats** - XML, JSON, CSV, YAML, OData, XSD, JSCH, Avro, Protobuf, OSCH, TSCH
+- **Semantic Validation (`validate.*`)** - ✅ **NEW (`%utlx 1.1`, 2026-10-23)** - [Documentation](validation-rules.md)
+- **XML, JSON, CSV, YAML** - All formats supported
 
-### Planned Features
+### 📋 Planned Features
 
 - **Multiple Named Outputs** - Syntax designed, implementation pending
+- **Template Matching** - XSLT-style pattern matching
+- **Pattern Matching** - Full match expressions
 - **Module System** - Import/export functionality
 - **Streaming Support** - Large file handling
 
@@ -148,9 +153,9 @@ output json
 
 | Feature | XSLT | UTL-X |
 |---------|------|-------|
-| Formats | XML only | XML, JSON, CSV, YAML, OData + 6 schema formats |
+| Formats | XML only | XML, JSON, CSV, YAML |
 | Syntax | XML-based | JSON-like |
-| Stdlib | ~100 XPath functions | 652 functions |
+| Templates | ✅ Full support | 📋 Planned |
 | Learning Curve | Steep | Moderate |
 
 ## Documentation Organization
@@ -165,8 +170,10 @@ docs/
 │   ├── functions.md
 │   ├── control-flow.md
 │   ├── selectors.md
-│   ├── multiple-inputs-outputs.md
-│   └── quick-reference-multi-input.md
+│   ├── templates.md
+│   ├── validation-rules.md ⭐ NEW
+│   ├── multiple-inputs-outputs.md ⭐ NEW
+│   └── quick-reference-multi-$input.md ⭐ NEW
 ├── formats/
 │   ├── xml.md
 │   ├── json.md
@@ -194,13 +201,18 @@ See [CONTRIBUTING.md](../../CONTRIBUTING.md) for guidelines on:
 - Submitting pull requests
 - Writing documentation
 
+## Release Notes
+
+- [Multiple Inputs Release (v0.2.0)](../RELEASE-NOTES-MULTI-INPUT.md) - 2025-10-21
+
 ## See Also
 
-- [Stdlib Reference (652 functions)](../stdlib/stdlib-complete-reference.md)
-- [Examples](../examples/)
-- [Comparison Guides](../comparison/)
+- **Project Overview** *(CLAUDE.md — development branch only; agent tooling config)*
+- UDM Documentation *(development branch)*
+- [Function Reference](../../stdlib/README.md)
 
 ---
 
-**UTL-X Version:** 1.0.0
+**Last Updated:** 2025-10-21
+**UTL-X Version:** v0.2.0
 **License:** AGPL-3.0 / Commercial Dual-License

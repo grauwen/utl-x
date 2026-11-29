@@ -67,7 +67,7 @@ In `-e` mode, `.` is shorthand for `$input`:
 | `.` | `$input` | Identity (entire input) |
 | `.name` | `$input.name` | Access property |
 | `.order.items[0]` | `$input.order.items[0]` | Nested access |
-| `..productCode` | `$input..productCode` | Recursive descent |
+| `..productCode` | *(not supported)* | No recursive descent in UTL-X; name the steps |
 | `.@id` | `$input.@id` | XML attribute |
 | `$input.name` | `$input.name` | Explicit (always works) |
 
@@ -233,6 +233,135 @@ cat data.xml | utlx transform script.utlx -o output.json
 |------|-------------|---------|
 | `--strict-types` | Fail on type errors | off (warnings only) |
 
+### Input strictness (`--parse-profile`)
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--parse-profile strict\|standard\|lenient` | How much malformed input to tolerate | `standard` |
+
+A transformation often has to read data from a system you do not control. The profile decides
+whether questionable input is **rejected loudly** or **accepted on a documented rule** — the same
+policy for JSON, XML and YAML (B31).
+
+| | `strict` | `standard` (default) | `lenient` |
+|---|---|---|---|
+| duplicate keys (JSON/YAML) | reject | reject | **accept** — last value wins |
+| max nesting depth | 64 | 256 | 256 |
+| XML DOCTYPE | reject | skip | skip |
+| undefined XML entities | reject | reject | pass through as text |
+
+```bash
+# a feed you cannot control: take it as-is
+utlx transform --parse-profile lenient script.utlx messy.json
+
+# a contract you want enforced at the door
+utlx transform --parse-profile strict script.utlx partner.xml
+```
+
+**The flag must come before the file arguments.** `utlx transform script.utlx in.json
+--parse-profile lenient` prints usage instead of running.
+
+When input is rejected for a reason a profile governs, the error says which profile would accept
+it:
+
+```
+Error: Error parsing input: JSON parse error at 1:28 - Duplicate object key: 'id'
+       Hint: this input is rejected under the 'standard' parse profile. Re-run with
+       --parse-profile lenient to accept it (the last value wins).
+```
+
+No hint appears when no profile would help — a truncated document is a syntax error at every
+level, and nesting beyond 256 is refused by `standard` and `lenient` alike.
+
+Note the asymmetry worth knowing: depth is a **resource bound**, not a grammar rule, so `lenient`
+does not relax it beyond `standard`. Only `strict` is tighter.
+
+### Presentation (`--format`)
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--format PRESENTATION` | How to **show** the output. Currently: `table` | the serialized data |
+
+Two different questions, two different flags:
+
+```
+--from / --input-format     what is being READ      json, xml, csv, yaml …
+--to   / --output-format    what the data IS        parseable, round-trippable
+--format                    how it is SHOWN         for a human, read once
+```
+
+```bash
+$ utlx transform report.utlx order.json --format table
+rule         | field     | severity
+-----------------------------------
+qty-in-range | qty       | error
+ccy-allowed  | ccy       | error
+```
+
+Works with a script, with `-e`, and in identity mode (`cat data.json | utlx --format table`). It renders
+the data directly, so `--to` is not used alongside it — pass both and `utlx` says so rather than
+quietly picking one.
+
+`--to table` is **not** a thing, and the error says why:
+
+```
+$ utlx transform report.utlx order.json --to table
+Error: 'table' is a presentation, not a data format — use --format table (or --format table).
+        --to selects what the data IS (json, xml, csv, …).
+```
+
+Same flag `lint`, `validate` and `functions` use for presentation. **Selecting** which fields to
+show is the language's job, not this flag's — `v.issues |> map(i => i.message)` with `-r` prints one
+message per line and needs no `grep`.
+
+### Lexical fidelity (`--preserve-numeric-lexeme`)
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--preserve-numeric-lexeme` | Keep a numeric value whose written form the numeric model cannot reproduce | off |
+
+Numbers are read exactly, so `100.10` keeps its scale and `9007199254740993` survives (B35). Three
+written forms still cannot be rebuilt, because the loss is notation rather than precision and no
+numeric type can hold it:
+
+| written | rebuilt by default | with the flag |
+|---|---|---|
+| `-0`, `-0.00` | `0`, `0.00` | `-0`, `-0.00` |
+| `1e3`, `1.5e2` | `1000`, `150` | `1e3`, `1.5e2` |
+| `+2` *(YAML only)* | `2` | `+2` |
+
+```bash
+# re-emit a received document exactly as written, for signature verification
+utlx transform --preserve-numeric-lexeme canon.utlx order.xml
+```
+
+Use it where the **written form is itself the information** — a signature or digest taken over the
+original lexeme, or an integration that must echo back exactly what it received.
+
+It is **not** the right tool for a content guard or any canonicalising gateway. Those deliberately
+emit one normal form, because a single canonical form is what defeats parser-differential
+smuggling; preserving the original lexeme would reopen that channel.
+
+Three things to know before turning it on:
+
+- **A preserved value is a string.** Arithmetic on one needs `toNumber()`, exactly as it already
+  does for a zero-padded `007`. That is why the flag is off by default.
+- **It is independent of `--parse-profile`.** Strictness and fidelity are separate axes, so
+  `--parse-profile strict --preserve-numeric-lexeme` is a sensible combination and no profile turns
+  fidelity on by itself.
+- **XML, CSV and YAML only.** JSON's grammar has already typed the token, so preserving the lexeme
+  there would emit `"1e3"` *with quotes* — a changed type rather than a preserved form. A JSON
+  round-trip of `1e3` is still `1000`. See
+  [B65](../limitations/B65-numeric-and-lexical-fidelity-on-a-round-trip.md) for the full boundary
+  and [F31](../features/F31-lexical-fidelity-for-numeric-values.md) for the design.
+
+Unlike `--parse-profile`, this flag takes no value, so it works either before or after the file
+arguments.
+
+**Where else it can be set.** The engine reads it from `EngineConfig`; the daemon from the
+`UTLX_PARSE_PROFILE` environment variable or `-Dutlx.parse.profile` (IB08), so a deployment that
+must swallow malformed input can select it once rather than per call.
+
 ### Test capture
 
 | Flag | Description | Default |
@@ -367,7 +496,7 @@ utlx lint script.utlx --format json    # Machine-readable output
 ### Exploring stdlib
 
 ```bash
-utlx functions                          # List all 652 functions
+utlx functions                          # List all 650+ functions
 utlx functions search xml               # Search by keyword
 utlx functions info map                  # Detailed function info
 utlx functions --category Array          # Filter by category

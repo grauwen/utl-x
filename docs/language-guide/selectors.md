@@ -20,7 +20,7 @@ Selectors allow you to navigate and extract data from input structures. They wor
 ### Simple Property Access
 
 ```utlx
-$input.property
+input.property
 ```
 
 **Example - JSON:**
@@ -28,8 +28,8 @@ $input.property
 {"name": "Alice", "age": 30}
 ```
 ```utlx
-$input.name    // "Alice"
-$input.age     // 30
+input.name    // "Alice"
+input.age     // 30
 ```
 
 **Example - XML:**
@@ -37,15 +37,15 @@ $input.age     // 30
 <person><name>Alice</name><age>30</age></person>
 ```
 ```utlx
-$input.person.name    // "Alice"
-$input.person.age     // "30" (string)
+input.person.name    // "Alice"
+input.person.age     // "30" (string)
 ```
 
 ### Nested Navigation
 
 **Deep property access:**
 ```utlx
-$input.level1.level2.level3
+input.level1.level2.level3
 ```
 
 **Example:**
@@ -62,8 +62,8 @@ $input.level1.level2.level3
 }
 ```
 ```utlx
-$input.order.customer.name                // "Alice"
-$input.order.customer.address.city        // "Springfield"
+input.order.customer.name                // "Alice"
+input.order.customer.address.city        // "Springfield"
 ```
 
 ---
@@ -88,9 +88,9 @@ element.@attributeName
 ```
 
 ```utlx
-$input.Order.@id                      // "12345"
-$input.Order.@date                    // "2026-01-15"
-$input.Order.Customer.@email          // "alice@example.com"
+input.Order.@id                      // "12345"
+input.Order.@date                    // "2026-01-15"
+input.Order.Customer.@email          // "alice@example.com"
 ```
 
 ### All Attributes
@@ -98,7 +98,7 @@ $input.Order.Customer.@email          // "alice@example.com"
 Get all attributes as an object:
 
 ```utlx
-$input.Order.@*
+input.Order.@*
 ```
 
 **Result:**
@@ -134,50 +134,138 @@ array[2]     // Third element
 ```
 
 ```utlx
-$input.items[0]           // {"name": "Widget", "price": 10.00}
-$input.items[0].name      // "Widget"
-$input.items[0].price     // 10.00
-$input.items[1].name      // "Gadget"
+input.items[0]           // {"name": "Widget", "price": 10.00}
+input.items[0].name      // "Widget"
+input.items[0].price     // 10.00
+input.items[1].name      // "Gadget"
 ```
 
-### Working with All Elements
-
-UTL-X uses functional operators to work with array elements:
+### Negative Indexing (Future)
 
 ```utlx
-// Get all prices from items
-$input.items |> map(i => i.price)        // [10.00, 25.00, 15.00]
-
-// Get first and last
-first($input.items)                       // First element
-last($input.items)                        // Last element
+array[-1]    // Last element
+array[-2]    // Second-to-last element
 ```
+
+### Wildcard Selection
+
+**All elements:**
+```utlx
+array[*]
+```
+
+**Example:**
+```json
+{
+  "items": [
+    {"price": 10.00},
+    {"price": 25.00},
+    {"price": 15.00}
+  ]
+}
+```
+
+```utlx
+input.items[*]              // All items
+input.items[*].price        // [10.00, 25.00, 15.00]
+input.items.*.price         // Same as above (shorthand)
+```
+
+A step after a sequence **projects** across its members and flattens one level, so
+repeated XML elements navigate the way XPath's `r/i/n` does:
+
+```utlx
+input.r.i.n                 // every <n>, across every repeated <i>
+```
+
+A member that cannot answer the step **contributes nothing** rather than a null — whether it
+is an object lacking the property, or a value with no properties at all. That second case is
+what makes projection survive mixed content:
+
+```utlx
+// <order><title>ACME</title><line><sku>A1</sku></line><line><sku>B2</sku></line></order>
+$input.order.*.sku          // ["A1", "B2"] — <title> is text and is skipped
+```
+
+Skipping applies to **projection** only. Asking one named scalar for a property is still an
+error, because that is a mistake in the transformation rather than a shape of the data:
+
+```utlx
+$input.order.title.sku      // Error: Cannot access property on non-object UDM type
+```
+
+And `*` applied to a sequence is that sequence — `items[*]` is every item, not every *value*
+of each item, so stacking wildcards changes nothing.
+
+Fixed in UTL-X 1.4; see
+[B48](../bugs-fixed/B48-path-steps-do-not-project-across-a-sequence.md) for the projection
+itself and
+[B57](../bugs-fixed/B57-projection-throws-on-a-non-object-member-but-skips-a-missing-key.md)
+for the mixed-content half.
 
 ---
 
-## Recursive Descent
+## Recursive Descent — not supported
 
-### Recursive Descent (Future)
+`input..name` does not parse, and **will not be implemented**. The decision and its reasoning
+are in
+[B49](../bugs-fixed/B49-documented-wildcard-and-descent-selectors-are-parse-errors.md); the
+short version is that descent is a *query* convenience while UTL-X is a *mapping* language,
+and the cases it would serve are already covered:
 
-The `..` operator for finding properties at any depth is planned for a future release.
+| what you want | use |
+|---|---|
+| a value over repeated elements | an ordinary path — a step **projects** across repeats: `$input.order.lines.line.sku` |
+| every child's value | `.*` — `$input.order.*.sku` |
+| nested data from flat records linked by a key (SAP IDoc segments, EDI, CSV with foreign keys) | **`nestBy()`** |
+| a value at a known depth | name the steps |
 
-In the meantime, use explicit path navigation or user-defined recursive functions.
+Writing `..` gives an error that says the same thing:
+
+```
+Recursive descent ('..') is not supported in UTL-X. To reach a value at a known depth,
+name the steps: $input.order.lines.line.sku — a step over repeated elements already
+projects across them. To build nested data from flat records linked by a key (SAP IDoc
+segments, EDI, CSV exports), use nestBy().
+```
+
+The trade being made deliberately: an explicit path **breaks loudly** when a source document
+changes shape, and for a mapping contract that is usually what you want — a descent path would
+keep silently matching something else.
 
 ---
 
-## Filtering Arrays
+## Predicates
 
-UTL-X uses functional operators for filtering — this is clearer and more composable than inline predicates.
+> ⚠️ **NOT IMPLEMENTED (verified 2026-10-22).** The `array[condition]` predicate syntax in this section is
+> **aspirational** — it is not implemented in the current engine (no `parsePredicate` in the parser, no
+> conformance coverage) and **errors at runtime** (`Undefined variable: <field>`). Until it lands, express
+> the same filtering with a lambda, which is the only supported form:
+>
+> ```utlx
+> // documented-but-unimplemented:   input.items[price > 100]
+> // use instead (works today):
+> filter(input.items, x => x.price > 100)
+> ```
+>
+> The remainder of this section describes the intended future syntax, not current behaviour.
 
-### filter() — Select Matching Elements
+### Filter by Condition
 
 ```utlx
-$input.items |> filter(i => i.price > 100)         // Price greater than 100
-$input.items |> filter(i => i.price >= 100)        // Price 100 or more
-$input.items |> filter(i => i.price < 50)          // Price less than 50
-$input.items |> filter(i => i.price <= 50)         // Price 50 or less
-$input.items |> filter(i => i.price == 100)        // Price exactly 100
-$input.items |> filter(i => i.price != 100)        // Price not 100
+array[condition]
+```
+
+### Comparison Operators
+
+**Numeric comparisons:**
+```utlx
+input.items[price > 100]         // Price greater than 100
+input.items[price >= 100]        // Price 100 or more
+input.items[price < 50]          // Price less than 50
+input.items[price <= 50]         // Price 50 or less
+input.items[price == 100]        // Price exactly 100
+input.items[price != 100]        // Price not 100
 ```
 
 **Example:**
@@ -192,10 +280,10 @@ $input.items |> filter(i => i.price != 100)        // Price not 100
 ```
 
 ```utlx
-$input.items |> filter(i => i.price > 100)
+input.items[price > 100]
 // Result: [{"name": "Gadget", "price": 150}]
 
-$input.items |> filter(i => i.price <= 75)
+input.items[price <= 75]
 // Result: [
 //   {"name": "Widget", "price": 10},
 //   {"name": "Thing", "price": 75}
@@ -205,56 +293,56 @@ $input.items |> filter(i => i.price <= 75)
 ### String Comparisons
 
 ```utlx
-$input.items |> filter(i => i.category == "Electronics")
-$input.items |> filter(i => i.status != "cancelled")
-$input.items |> filter(i => i.name == "Widget")
+input.items[category == "Electronics"]
+input.items[status != "cancelled"]
+input.items[name == "Widget"]
 ```
 
 ### Logical Operators
 
 **AND operator:**
 ```utlx
-$input.items |> filter(i => i.price > 50 && i.price < 150)
-$input.items |> filter(i => i.category == "Electronics" && i.inStock == true)
+input.items[price > 50 && price < 150]
+input.items[category == "Electronics" && inStock == true]
 ```
 
 **OR operator:**
 ```utlx
-$input.items |> filter(i => i.status == "pending" || i.status == "processing")
-$input.items |> filter(i => i.priority == "high" || i.priority == "urgent")
+input.items[status == "pending" || status == "processing"]
+input.items[priority == "high" || priority == "urgent"]
 ```
 
 **NOT operator:**
 ```utlx
-$input.items |> filter(i => i.status != "cancelled")
-$input.items |> filter(i => !i.inStock)
+input.items[!(status == "cancelled")]
+input.items[!inStock]
 ```
 
 **Complex combinations:**
 ```utlx
-$input.items |> filter(i => (i.price > 100 || i.featured == true) && i.inStock == true)
+input.items[(price > 100 || featured == true) && inStock == true]
 ```
 
-### Function Calls in Filters
+### Function Calls in Predicates
 
 ```utlx
-$input.items |> filter(i => upper(i.category) == "ELECTRONICS")
-$input.items |> filter(i => contains(i.description, "premium"))
-$input.items |> filter(i => length(i.name) > 10)
+input.items[upper(category) == "ELECTRONICS"]
+input.items[contains(description, "premium")]
+input.items[length(name) > 10]
 ```
 
 ---
 
-## Working with Object Properties
+## Wildcard Patterns
 
-### Getting Keys and Values
+### Property Wildcard
 
-Use stdlib functions to work with object properties:
+Match any property name:
 
 ```utlx
-keys($input)               // All property names
-values($input)             // All property values
-entries($input)            // Key-value pairs
+input.*                    // All direct children
+input.order.*             // All properties of order
+input.*.name              // 'name' property of all children
 ```
 
 **Example:**
@@ -267,28 +355,33 @@ entries($input)            // Key-value pairs
 ```
 
 ```utlx
-values($input) |> map(p => p.name)
+input.*
+// Result: All three product objects
+
+input.*.name
 // Result: ["Widget", "Gadget", "Thing"]
 
-values($input) |> map(p => p.price)
+input.*.price
 // Result: [10, 25, 15]
 ```
 
 ---
 
-## Chaining Selectors and Operators
+## Selector Combinations
 
-### Combining Path Navigation with Functional Operators
+### Chaining Selectors
+
+Combine multiple selector operations:
 
 ```utlx
-$input.order.items[price > 100].name
+input.order.items[price > 100].name
 ```
 
 **Breakdown:**
 1. `$input.order` - Navigate to order
 2. `.items` - Get items array
-3. `|> filter(...)` - Filter by condition
-4. `|> map(...)` - Extract property
+3. `[price > 100]` - Filter by price
+4. `.name` - Extract name from each
 
 **Example:**
 ```json
@@ -305,47 +398,82 @@ $input.order.items[price > 100].name
 ```
 
 ```utlx
-$input.order.items |> filter(i => i.price > 100) |> map(i => i.name)
+input.order.items[price > 100].name
 // Result: ["Gadget", "Gizmo"]
 ```
 
-### Multiple Filters
+### Multiple Predicates
 
-Chain filters with pipeline:
+Apply multiple filters:
 
 ```utlx
-$input.products
-  |> filter(p => p.category == "Electronics")
-  |> filter(p => p.price < 1000)
-  |> filter(p => p.inStock == true)
+input.products[category == "Electronics"][price < 1000][inStock == true]
 ```
 
-Or combine in one filter:
+**Equivalent to:**
 ```utlx
-$input.products |> filter(p =>
-  p.category == "Electronics" &&
-  p.price < 1000 &&
-  p.inStock == true
-)
+input.products[
+  category == "Electronics" && 
+  price < 1000 && 
+  inStock == true
+]
 ```
 
 ---
 
-## Using Functions in Filters
+## Context in Selectors
 
-### Check Property Existence
+### Current Context
+
+Inside a predicate, use current element properties directly:
 
 ```utlx
-$input.items |> filter(i => i.discount != null)     // Items with discount
-$input.items |> filter(i => i.discount == null)     // Items without discount
+input.items[price > quantity * 10]
 ```
 
-### String Functions
+Here, `price` and `quantity` refer to properties of the current item being tested.
+
+### Parent Context
+
+Access parent elements: **not supported, and not planned.** There is no `..` parent step and
+no `parent()` function — the latter was removed in 2026-11-13 because it read a property no
+parser writes and could not work without parent pointers in the UDM
+([B58](../bugs-fixed/B58-parent-function-never-worked-and-cannot-without-changing-the-udm.md)).
+
+Keep the ancestor in scope instead, which is the idiom the language is built for:
 
 ```utlx
-$input.items |> filter(i => contains(i.description, "premium"))
-$input.items |> filter(i => startsWith(i.sku, "ELEC"))
-$input.items |> filter(i => endsWith(i.name, "Pro"))
+let order = $input.order
+{ lines: map(order.lines.line, (l) -> { sku: l.sku, orderId: order.@id }) }
+```
+
+---
+
+## Selector Functions
+
+### exists()
+
+Check if a property exists:
+
+```utlx
+input.items[exists(discount)]      // Items with discount property
+input.items[!exists(discount)]     // Items without discount
+```
+
+### contains()
+
+String contains check:
+
+```utlx
+input.items[contains(description, "premium")]
+input.items[contains(tags, "featured")]
+```
+
+### startsWith() / endsWith()
+
+```utlx
+input.items[startsWith(sku, "ELEC")]
+input.items[endsWith(name, "Pro")]
 ```
 
 ---
@@ -372,7 +500,7 @@ input xml {
 
 **Get text content:**
 ```utlx
-$input.element.text()
+input.element.text()
 ```
 
 **Example:**
@@ -384,8 +512,8 @@ $input.element.text()
 ```
 
 ```utlx
-$input.product.name.text()              // "Widget"
-$input.product.description.text()       // "A useful widget"
+input.product.name.text()              // "Widget"
+input.product.description.text()       // "A useful widget"
 ```
 
 ### CSV Column Access
@@ -417,48 +545,57 @@ input csv { headers: false }
 ### Flattening Nested Arrays
 
 ```utlx
-// Get all items from all orders
-$input.orders |> map(o => o.items) |> flatten()
+input.orders[*].items[*]
+// Gets all items from all orders
 ```
 
 ### Conditional Navigation
 
 ```utlx
-// Only get items if order is active
-if ($input.order.status == "active") $input.order.items else []
+input.order[status == "active"].items
+// Only navigate to items if order is active
 ```
 
 ### Multi-Level Filtering
 
 ```utlx
+input.categories[*].products[price > 100]
 // Filter products within each category
-$input.categories |> map(cat =>
-  cat.products |> filter(p => p.price > 100)
-) |> flatten()
 ```
 
 ---
 
-## Performance: Cache Repeated Selectors
+## Performance Considerations
 
-**❌ Bad — repeated navigation:**
+### Efficient Selectors
+
+**✅ Good - Specific paths:**
+```utlx
+input.order.items[price > 100]
+```
+
+**Not available — recursive search:** `input..items` does not parse (see *Recursive Descent*
+above). Name the path; a step already projects across repeated elements.
+
+### Caching Results
+
+**❌ Bad - Repeated computation:**
 ```utlx
 {
-  let items = $input.order.items,
-  count: count(items |> filter(i => i.active)),
-  total: sum(items |> filter(i => i.active) |> map(i => i.price)),
-  names: items |> filter(i => i.active) |> map(i => i.name)
+  count: count($input.order.items[active == true]),
+  total: sum($input.order.items[active == true].*.price),
+  names: $input.order.items[active == true].*.name
 }
 ```
 
-**✅ Good — compute once:**
+**✅ Good - Compute once:**
 ```utlx
 {
-  let activeItems = $input.order.items |> filter(i => i.active),
-
+  let activeItems = $input.order.items[active == true],
+  
   count: count(activeItems),
-  total: sum(activeItems |> map(i => i.price)),
-  names: activeItems |> map(i => i.name)
+  total: sum(activeItems.*.price),
+  names: activeItems.*.name
 }
 ```
 
@@ -469,14 +606,14 @@ $input.categories |> map(cat =>
 ### Pattern 1: Extract All Values
 
 ```utlx
-$input.orders[*].total
+input.orders[*].total
 // Get all order totals
 ```
 
 ### Pattern 2: Filter Then Transform
 
 ```utlx
-$input.products |> filter(p => p.price > 100) |> map(p => {
+input.products[price > 100][*] |> map(p => {
   name: p.name,
   discountPrice: p.price * 0.9
 })
@@ -485,16 +622,25 @@ $input.products |> filter(p => p.price > 100) |> map(p => {
 ### Pattern 3: Nested Filtering
 
 ```utlx
-$input.categories |> map(c => c.products |> filter(p => p.featured)) |> flatten()
+input.categories[*].products[featured == true]
 // Featured products from all categories
 ```
 
 ### Pattern 4: Conditional Access
 
 ```utlx
-$input.customer?.premium?.benefits ?? $input.customer?.standard?.benefits
+input.customer.premium.benefits || $input.customer.standard.benefits
 // Try premium first, fallback to standard
 ```
+
+### Pattern 5: Values across repeated elements
+
+```utlx
+$input.order.lines.line.productCode
+// Every productCode, projected across every repeated <line>
+```
+
+For flat records linked by a key rather than nested, use `nestBy()`.
 
 ---
 
@@ -504,7 +650,7 @@ $input.customer?.premium?.benefits ?? $input.customer?.standard?.benefits
 
 **Problem:**
 ```utlx
-$input.order.customer.name  // Returns null
+input.order.customer.name  // Returns null
 ```
 
 **Causes:**
@@ -515,7 +661,7 @@ $input.order.customer.name  // Returns null
 **Solutions:**
 ```utlx
 // Add default value
-$input.order.customer.name || "Unknown"
+input.order.customer.name || "Unknown"
 
 // Check existence
 if ($input.order.customer != null) 
@@ -523,15 +669,15 @@ if ($input.order.customer != null)
 else 
   "No customer"
 
-// Use safe navigation
-$input.order?.customer?.name ?? "Unknown"
+// Use an explicit path — recursive search is NOT implemented (B49)
+$input.order.customer.name
 ```
 
-### Filter Returns Empty
+### Predicate Not Matching
 
 **Problem:**
 ```utlx
-$input.items |> filter(i => i.price > 100)  // Returns empty array
+input.items[price > 100]  // Returns empty array
 ```
 
 **Causes:**
@@ -542,18 +688,18 @@ $input.items |> filter(i => i.price > 100)  // Returns empty array
 **Solutions:**
 ```utlx
 // Convert string to number
-$input.items |> filter(i => parseNumber(i.price) > 100)
+input.items[parseNumber(price) > 100]
 
 // Debug: check what you're comparing
 {
-  _debug: $input.items |> map(i => i.price),
-  result: $input.items |> filter(i => i.price > 100)
+  _debug: $input.items[*].price,
+  result: $input.items[price > 100]
 }
 
 // Check property names
 {
   _keys: keys($input.items[0]),
-  result: $input.items |> filter(i => i.Price > 100)  // Capital P?
+  result: $input.items[Price > 100]  // Capital P?
 }
 ```
 
@@ -561,12 +707,12 @@ $input.items |> filter(i => parseNumber(i.price) > 100)
 
 **Problem:**
 ```utlx
-$input.Order.id  // Should be @id
+input.Order.id  // Should be $id
 ```
 
 **Solution:**
 ```utlx
-$input.Order.@id  // Use @ for attributes
+input.Order.@id  // Use @ for attributes
 ```
 
 ---
@@ -587,24 +733,28 @@ $input.Order.@id  // Use @ for attributes
 }
 ```
 
-**Transformations:**
+**Selectors:**
 ```utlx
 // Electronics under $1000 that are in stock
-$input.products |> filter(p =>
-  p.category == "Electronics" &&
-  p.price < 1000 &&
-  p.inStock == true
-)
+input.products[
+  category == "Electronics" && 
+  price < 1000 && 
+  inStock == true
+]
 
 // Just the names
-$input.products
-  |> filter(p => p.category == "Electronics" && p.price < 1000 && p.inStock)
-  |> map(p => p.name)
+input.products[
+  category == "Electronics" && 
+  price < 1000 && 
+  inStock == true
+].*.name
 
 // Count matching products
-count($input.products |> filter(p =>
-  p.category == "Electronics" && p.price < 1000 && p.inStock
-))
+count($input.products[
+  category == "Electronics" && 
+  price < 1000 && 
+  inStock == true
+])
 ```
 
 ### Example 2: Order Processing
@@ -619,24 +769,24 @@ count($input.products |> filter(p =>
 </Orders>
 ```
 
-**Transformations:**
+**Selectors:**
 ```utlx
 // Pending orders over $100
-$input.Orders.Order |> filter(o =>
-  o.@status == "pending" &&
-  parseNumber(o.@total) > 100
-)
+input.Orders.Order[
+  $status == "pending" && 
+  parseNumber($total) > 100
+]
 
 // Their IDs
-$input.Orders.Order
-  |> filter(o => o.@status == "pending" && parseNumber(o.@total) > 100)
-  |> map(o => o.@id)
+input.Orders.Order[
+  $status == "pending" && 
+  parseNumber($total) > 100
+].@id
 
 // Total of pending orders
-sum($input.Orders.Order
-  |> filter(o => o.@status == "pending")
-  |> map(o => parseNumber(o.@total))
-)
+sum($input.Orders.Order[
+  $status == "pending"
+] |> map(o => parseNumber(o.@total)))
 ```
 
 ---
@@ -645,19 +795,12 @@ sum($input.Orders.Order
 
 | Selector | Description | Example |
 |----------|-------------|---------|
-| Syntax | Description | Example |
-|--------|-------------|---------|
 | `.property` | Property access | `$input.name` |
 | `.@attribute` | Attribute (XML) | `$input.Order.@id` |
 | `[index]` | Array index | `$input.items[0]` |
-| `?.property` | Safe navigation | `$input.order?.customer?.name` |
-| `?? default` | Nullish coalescing | `$input.name ?? "Unknown"` |
-| `\|> filter()` | Filter array | `$input.items \|> filter(i => i.price > 100)` |
-| `\|> map()` | Transform array | `$input.items \|> map(i => i.name)` |
-| `keys()` | Object property names | `keys($input)` |
-| `values()` | Object property values | `values($input)` |
-| `first()` | First element | `first($input.items)` |
-| `last()` | Last element | `last($input.items)` |
+| `[*]` | All elements | `$input.items[*]` |
+| `.*` | All properties | `$input.order.*` |
+| `[condition]` | Filter | `$input.items[price > 100]` |
 | `.text()` | Text content (XML) | `$input.element.text()` |
 
 ---
@@ -665,5 +808,9 @@ sum($input.Orders.Order
 ## Next Steps
 
 - **Learn functions:** [Functions Guide](functions.md)
-- **Practice with examples:** [Examples](../examples/README.md)
-- **Stdlib reference:** [652 Functions](../stdlib/stdlib-complete-reference.md)
+- **Practice with examples:** [Examples](../examples)
+- **Read full spec:** [Language Specification](../reference/language-spec.md)
+
+---
+
+**Questions?** Ask in [Discussions](https://github.com/grauwen/utl-x/discussions)

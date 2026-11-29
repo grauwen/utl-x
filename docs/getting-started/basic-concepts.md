@@ -36,7 +36,7 @@ UTL-X uses the same transformation logic regardless of input/output formats.
 
 ```utlx
 %utlx 1.0
-input auto  // Auto-detect: XML, JSON, CSV, YAML, OData
+input auto  // Auto-detect: XML, JSON, CSV, YAML
 output json
 ---
 {
@@ -199,14 +199,6 @@ input.order.customer.name        // Deep path
 input.order.items[0]             // Array index
 input.order.items[*]             // All array elements
 input.order.@id                  // Attribute
-```
-
-### Recursive Descent
-
-Find elements at any depth:
-
-```utlx
-input..productCode  // Find 'productCode' anywhere in structure
 ```
 
 ### Predicates
@@ -722,7 +714,7 @@ function calculate(x: Number, y: Number): Number {
 
 Key concepts you learned:
 
-- ✅ **Format Agnostic:** Same logic works with XML, JSON, CSV, YAML, OData
+- ✅ **Format Agnostic:** Same logic works with XML, JSON, CSV, YAML
 - ✅ **Universal Data Model:** Internal representation bridging all formats
 - ✅ **Functional Programming:** Pure functions, immutability, composition
 - ✅ **Declarative Style:** Describe what you want, not how to do it
@@ -738,7 +730,7 @@ Key concepts you learned:
 
 Now that you understand the core concepts:
 
-1. **Practice:** Try the [examples](../examples/)
+1. **Practice:** Try the [examples](../examples)
 2. **Deep dive:** Read the [Language Guide](../language-guide/overview.md)
 3. **Reference:** Bookmark the [Quick Reference](quick-reference.md)
 4. **Experiment:** Create your own transformations!
