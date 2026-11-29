@@ -130,6 +130,39 @@ class Parser(
         val letBindings = allExpressions.filterIsInstance<Expression.LetBinding>()
         val otherExpressions = allExpressions.filter { it !is Expression.LetBinding }
 
+        // B74: the loop above runs to EOF with the separator optional, so a sequence of value
+        // expressions was accepted and `Expression.Block` returned only the last. `1 2` answered
+        // 2; `"a" "b"` answered "b"; and the form that actually bites, `5-3`, answered -3 — `5`
+        // and the negative literal `-3` are two expressions, so the first was discarded. Nothing
+        // in that is the hyphen rule: `x-y` is correctly one identifier, and `5 -3` gives the same
+        // -3 with a space before the hyphen.
+        //
+        // A transformation body produces exactly one value — AGENTS.md, "One transformation, one
+        // output — by design" — so more than one is a typo the parser should name.
+        //
+        // But this check CANNOT be unconditional. When a declared input or output is a Tier-2
+        // schema format, the body is not a transformation at all: it is USDL, a schema document
+        // whose top level is a run of `%namespace:`, `%version:`, `%types:` … directives. Those
+        // are parsed by this same loop, so its permissiveness is load-bearing there. Gating on
+        // Tier 2 is what makes the check safe; applying it to every body breaks every .utlx whose
+        // output is xsd/jsch/avro/proto/tsch/osch.
+        val tier2 = setOf(
+            FormatType.XSD, FormatType.JSCH, FormatType.AVRO,
+            FormatType.PROTO, FormatType.TSCH, FormatType.OSCH
+        )
+        val isUsdlBody = (header.inputs.map { it.second.type } + header.outputs.map { it.second.type })
+            .any { it in tier2 }
+
+        if (!isUsdlBody && otherExpressions.size > 1) {
+            val second = otherExpressions[1]
+            throw ParseException(
+                "Unexpected second expression — a transformation body produces one value. " +
+                "If you meant subtraction, write it spaced: `a - b`, not `a-b` " +
+                "(a hyphen is an identifier character, so `a-b` is one name).",
+                second.location
+            )
+        }
+
         // Reorder: let bindings first, then other expressions
         val expressions = letBindings + otherExpressions
 

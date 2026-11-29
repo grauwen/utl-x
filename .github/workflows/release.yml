@@ -7,6 +7,11 @@ on:
         description: 'Release version (e.g., v1.0.0)'
         required: true
         type: string
+      dry_run:
+        description: 'Build and verify the artifacts but do NOT create a release'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build-native:
@@ -81,8 +86,116 @@ jobs:
           name: utlx-${{ matrix.platform }}
           path: utlx-${{ matrix.platform }}${{ matrix.os == 'windows-latest' && '.exe' || '' }}
 
+
+  # The JVM components people asked for as "pre-made components": the CLI and the engine as
+  # runnable fat jars. Both modules already build one -- each `build.gradle.kts` sets a
+  # `Main-Class` and folds `runtimeClasspath` in -- so this job only has to verify and publish
+  # them. A fat jar is deliberately NOT a Maven artifact: it shades every dependency and would
+  # collide for anyone who also depends on Jackson or the Kotlin stdlib. That is a separate
+  # channel and a separate decision.
+  #
+  # One job, not the 3-OS matrix above: a jar is platform-independent, so building it three times
+  # would publish three identical files and invite a "which one do I want" question that has no
+  # answer. No GraalVM either -- these are ordinary JVM builds.
+  build-jars:
+    runs-on: ubuntu-latest
+
+    outputs:
+      jar_version: ${{ steps.stage.outputs.jar_version }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      # `:modules:cli:jar` is finalizedBy verifyVersionBanner (CB08), so the CLI jar's manifest
+      # version is already asserted by the build itself. The engine has no such gate yet, which
+      # is why the smoke test below checks both rather than trusting either.
+      - name: Build the fat jars
+        run: ./gradlew :modules:cli:jar :modules:engine:jar
+
+      - name: Stage jars under their delivery names
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          # Resolved by glob, never by a version literal -- same rule the ./utlx wrapper follows
+          # and the one scripts/check-no-pinned-versions.py enforces. The built filename is the
+          # single source of truth for the version; nothing here restates it.
+          CLI_JAR="$(ls -t modules/cli/build/libs/cli-*.jar | head -n 1)"
+          ENGINE_JAR="$(ls -t modules/engine/build/libs/utlxe-*.jar | head -n 1)"
+
+          # The CLI jar is built as `cli-<version>.jar` because the Gradle project is named `cli`,
+          # and it must STAY that way: the ./utlx wrapper plus roughly ten scripts and workflows
+          # resolve it by that glob. So it is renamed here, at upload, exactly as the native
+          # binaries are -- not in build.gradle.kts, where it would break all of them.
+          CLI_NAME="$(basename "$CLI_JAR" | sed 's/^cli-/utlx-/')"
+          ENGINE_NAME="$(basename "$ENGINE_JAR")"
+
+          cp "$CLI_JAR" "dist/$CLI_NAME"
+          cp "$ENGINE_JAR" "dist/$ENGINE_NAME"
+
+          JAR_VERSION="$(basename "$CLI_JAR" .jar | sed 's/^cli-//')"
+          echo "jar_version=$JAR_VERSION" >> "$GITHUB_OUTPUT"
+          echo "staged $CLI_NAME and $ENGINE_NAME (version $JAR_VERSION)"
+
+      # Mirrors the native "Test binary" steps: an artifact nobody ran is an artifact nobody knows
+      # works. The version assertion is the one that earns its place -- it catches releasing a tag
+      # whose jars report something else, which is the defect class CB08/CB14/EB23/IB09 all were.
+      - name: Smoke-test the jars
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED="${{ inputs.version }}"
+          EXPECTED="${EXPECTED#v}"
+
+          for jar in dist/*.jar; do
+            echo "--- $jar"
+            OUT="$(java -jar "$jar" --version)"
+            echo "$OUT"
+            case "$OUT" in
+              *"$EXPECTED"*) ;;
+              *) echo "::error::$jar reports '$OUT' but the release is $EXPECTED" ; exit 1 ;;
+            esac
+          done
+
+          # The CLI must also actually transform something -- `--version` only proves it starts.
+          echo '{"a": 1}' > smoke.json
+          RESULT="$(java -jar dist/utlx-*.jar transform -n -e '5 - 3')"
+          test "$RESULT" = "2" || { echo "::error::CLI jar returned '$RESULT', expected 2"; exit 1; }
+          echo "CLI jar transformed correctly"
+
+      - name: Checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist && sha256sum *.jar > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: utlx-jars
+          path: dist/*
+
   create-release:
-    needs: build-native
+    needs: [build-native, build-jars]
     runs-on: ubuntu-latest
 
     permissions:
@@ -95,6 +208,7 @@ jobs:
           path: artifacts
 
       - name: Create GitHub Release
+        if: ${{ !inputs.dry_run }}
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.version }}
@@ -118,7 +232,29 @@ jobs:
             sudo mv utlx-* /usr/local/bin/utlx
             utlx --version
             ```
+
+            ### JVM Components
+
+            Platform-independent, for embedding in an existing JVM environment or where a native
+            binary is impractical. **Requires a JRE 17 or newer.** Each is a self-contained fat
+            jar — no dependencies to resolve.
+
+            | Component | Download | Run |
+            |-----------|----------|-----|
+            | UTL-X CLI | `utlx-${{ needs.build-jars.outputs.jar_version }}.jar` | `java -jar utlx-${{ needs.build-jars.outputs.jar_version }}.jar transform script.utlx input.json` |
+            | UTL-X Engine (UTLXE) | `utlxe-${{ needs.build-jars.outputs.jar_version }}.jar` | `java -jar utlxe-${{ needs.build-jars.outputs.jar_version }}.jar --help` |
+
+            Verify the downloads:
+
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```
+
+            These jars are **runnable components, not Maven artifacts** — a fat jar shades its
+            dependencies and is not suitable as a build dependency. For embedding UTL-X as a
+            library, see the project documentation.
           files: |
             artifacts/utlx-linux-x64/*
             artifacts/utlx-macos-arm64/*
             artifacts/utlx-windows-x64/*
+            artifacts/utlx-jars/*
