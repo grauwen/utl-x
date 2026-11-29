@@ -11,7 +11,14 @@ import kotlin.system.exitProcess
  * A practical CLI for transforming data between formats using UTL-X transformations.
  */
 object Main {
-    private const val VERSION = "1.3.1"
+    // CB08: read the version from the jar manifest rather than restating it here. The constant was
+    // last bumped at 1.4.0 and the banner still said so on a cli-1.4.3.jar, which made a field
+    // report ambiguous about which build had been tested. `modules/cli/build.gradle.kts` already
+    // writes "Implementation-Version" to project.version, so the jar has always known the answer.
+    // The fallback covers running from classes rather than a jar (tests, IDE), where there is no
+    // manifest to read.
+    private val VERSION: String =
+        Main::class.java.`package`?.implementationVersion ?: "dev"
     
     @JvmStatic
     fun main(args: Array<String>) {
@@ -101,12 +108,28 @@ object Main {
                     if (command.endsWith(".utlx")) {
                         TransformCommand.execute(args)
                     }
-                    // Check if first arg is -e (expression mode)
-                    else if (command in listOf("-e", "--expression")) {
+                    // Check if first arg is -e (expression mode), or any other flag that only
+                    // `transform` accepts.
+                    //
+                    // CB04: this used to list `-e`/`--expression` alone, so `utlx -n -e '1+1'`
+                    // failed with "Unknown command: -n" while `utlx -e '1+1' -n` worked — the
+                    // inference depended on which transform flag happened to come first. A ported
+                    // `jq -n …` one-liner hits that immediately. The F27 flags below are all
+                    // transform-only (unlike --to/--from, which also drive identity mode), so a
+                    // leading one is unambiguous.
+                    else if (command in listOf("-e", "--expression",
+                                               "-n", "--null-input",
+                                               "--arg", "--argjson", "--exit-status")) {
                         TransformCommand.execute(args)
                     }
                     // Check if first arg is a flag for identity mode (--to, --from, etc.)
                     else if (command in listOf("--to", "--from", "--output-format", "--input-format",
+                                               // F33: presentation drives identity mode too —
+                                               // `cat x.json | utlx --format table` works exactly
+                                               // as `cat x.csv | utlx --to yaml` does. No `-f`
+                                               // short form: it means *file* everywhere else
+                                               // (jq, kubectl, tar, make, grep, docker build).
+                                               "--format",
                                                "--no-pretty", "--verbose", "-v", "-r", "--raw-output", "--charset")) {
                         TransformCommand.execute(args, identityMode = true)
                     }
@@ -160,41 +183,27 @@ object Main {
             |  version        Show version information
             |  help           Show this help message
             |
-            |Flags:
-            |  -e, --expression EXPR   Inline expression (no script needed, '.' = ${"$"}input)
-            |  -r, --raw-output        Strip quotes from string output
-            |  --to FORMAT             Output format (json, xml, csv, yaml, odata, xsd, jsch, ...)
-            |  --from FORMAT           Input format (overrides auto-detection)
-            |  -o, --output FILE       Write output to file (default: stdout)
-            |  -i, --input FILE        Read input from file (default: stdin)
-            |  --no-pretty             Disable pretty-printing
-            |  -v, --verbose           Verbose output
-            |  -h, --help              Show help (use 'utlx transform --help' for all options)
-            |
             |Examples:
-            |  echo '{"name":"Alice"}' | utlx -e '.name'       Expression mode (like jq)
-            |  echo '{"name":"Alice"}' | utlx -e '.name' -r    Raw output (no quotes)
-            |  cat data.xml | utlx                              Identity mode: XML to JSON (smart flip)
-            |  cat data.json | utlx                             Identity mode: JSON to XML (smart flip)
-            |  cat data.csv | utlx --to yaml                   Identity mode: CSV to YAML
+            |  cat data.xml | utlx                    Identity mode: XML to JSON (smart flip)
+            |  cat data.json | utlx                   Identity mode: JSON to XML (smart flip)
+            |  cat data.csv | utlx --to yaml          Identity mode: CSV to YAML
             |  utlx convert --input data.xml --output data.json   Convert a file (XML to JSON, smart flip)
             |  utlx convert -i data.csv --to yaml -o data.yaml    Convert with explicit target format
             |  cat data.xml | utlx convert --to yaml              Convert from stdin
-            |  utlx script.utlx input.xml                      Implicit transform (no 'transform' subcommand)
+            |  utlx script.utlx input.xml             Implicit transform (no 'transform' subcommand)
             |  utlx repl
             |  utlx transform script.utlx input.xml -o output.json
             |  utlx design generate-schema --input-schema order.xsd --transform script.utlx --output-format json-schema
             |  utlx design typecheck --input-schema order.xsd --transform script.utlx --expected-output invoice-schema.json
             |  utlx capture status
             |  utlx validate script.utlx
-            |  utlx functions search xml                       Search stdlib
             |  utlx udm export data.json data.udm
             |  utlx udm validate data.udm
             |  utlx transform --input-format xml --output-format json script.utlx < input.xml
             |  utlx transform data.yaml script.utlx --output-format json
             |
             |For more information: https://github.com/grauwen/utl-x
-            |Documentation: https://github.com/grauwen/utl-x/tree/main/docs
+            |Documentation: https://utlx-lang.org/docs
         """.trimMargin())
     }
 }

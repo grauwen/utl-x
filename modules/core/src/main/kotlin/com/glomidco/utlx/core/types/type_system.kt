@@ -93,7 +93,24 @@ sealed class UTLXType {
     fun isAssignableTo(other: UTLXType): kotlin.Boolean {
         return when {
             this == other -> true
-            other is Any -> true
+            // B53: `Any` is symmetric, like `Unknown` on the next line.
+            //
+            // Only `other is Any` was here, so a value of type `Any` could RECEIVE anything but
+            // could never be GIVEN to anything. Everything read from `$input` is typed `Any`
+            // when there is no schema, so every core signature rejected its argument the moment
+            // it came from the document: `upper("a")` passed `--strict` while `upper($input.s)`
+            // failed, and both run and return "HI".
+            //
+            // `Any` is not a type describing a value; it is the checker saying "I don't know,
+            // so don't complain". A type like that has to be permissive in both directions or
+            // it means "I know it is nothing" and poisons every expression downstream of the
+            // input. The recursion carries the symmetry into element and parameter types, so
+            // `Array<Any> -> Array<Number>` resolves through this same clause.
+            //
+            // Both halves must stay. Collapsing them into something that passes whenever either
+            // side is `Any`-SHAPED would let `String -> Number` through, which is why
+            // B53AnyAssignabilityTest asserts the negatives as hard as the positives.
+            this is Any || other is Any -> true
             this is Unknown || other is Unknown -> true
             this is Null && other !is Null -> false  // Null only to nullable types
             this is Union -> types.all { it.isAssignableTo(other) }
@@ -193,18 +210,74 @@ sealed class TypeCheckResult {
 /**
  * Type inference and checking for expressions
  */
-class TypeChecker(private val stdlib: StandardLibrary) {
+/**
+ * B52: [knownFunctionNames] is the authoritative set of callable function names, supplied by
+ * whoever owns the real registry (`:stdlib`), which `:core` cannot see — the dependency runs
+ * stdlib -> core, and [StandardLibrary] here is core's own 15-signature table, not that one.
+ *
+ * When the set is empty the checker **stays silent** about unrecognised call targets rather
+ * than guessing. That matters: before B52 the callee of every function call was routed through
+ * variable resolution and reported as "Undefined variable", so `upper("a")` warned as loudly
+ * as a genuine typo. Erroring instead would be worse — with `--strict-types` every one of the
+ * ~750 functions core has no signature for would fail the run.
+ */
+class TypeChecker(
+    private val stdlib: StandardLibrary,
+    private val knownFunctionNames: Set<kotlin.String> = emptySet()
+) {
     private val errors = mutableListOf<TypeError>()
     
     /**
      * Type check a complete program
      */
-    fun check(program: Program): TypeCheckResult {
+    /**
+     * @param inputType the shape of `$input`, when the caller knows it — from `--schema`.
+     *
+     * B54/B53: this defaulted to [UTLXType.Any] with the note "will be refined by format
+     * parser", and nothing ever refined it. `Any` is the checker declining to have an opinion,
+     * so the `MemberAccess` branch returned `Any` for every property and the
+     * "Property 'x' does not exist on object" check it already contains could never fire on
+     * input data. `$input.noSuchField` validated clean even with `--schema` supplied, because
+     * the schema was parsed and handed to `AdvancedTypeInference` in `:modules:analysis` — a
+     * different type system that only infers the *output* shape.
+     *
+     * Core cannot see `:modules:analysis` (the dependency runs the other way), so the caller
+     * converts and passes the result, exactly as it does for `knownFunctionNames`.
+     */
+    /**
+     * B54: `a-b` is one name, so an intended subtraction becomes a property lookup.
+     *
+     * `-` is a legal identifier character — JSON keys, XML element and attribute names and YAML
+     * keys all permit hyphens, and `$input.content-type` has to mean that key — so subtraction
+     * requires whitespace. The cost is that `$input.total-discount` reads a key nobody defined
+     * and yields null, silently, with the author convinced they wrote arithmetic.
+     *
+     * The generic "property does not exist" is already correct here; this only adds the sentence
+     * that turns it into something actionable, and only when the evidence is strong: the name
+     * contains a hyphen, it is not a property of the target, and **both halves are**. A document
+     * that genuinely has a `content-type` key never reaches this, because the property exists.
+     *
+     * Measured against the corpus before adding it: hyphenated member access appears **0** times
+     * in 1442 UTL-X blocks, so the sentence fires on mistakes and essentially nothing else.
+     */
+    private fun subtractionHint(property: kotlin.String, target: UTLXType.Object): kotlin.String {
+        if ('-' !in property) return ""
+        val halves = property.split('-')
+        if (halves.size != 2) return ""
+        val (left, right) = halves
+        if (left.isEmpty() || right.isEmpty()) return ""
+        if (left !in target.properties || right !in target.properties) return ""
+        return ". Did you mean '$left - $right'? A hyphen is part of a name in UTL-X, so " +
+            "subtraction needs spaces around the '-'"
+    }
+
+    fun check(program: Program, inputType: UTLXType? = null): TypeCheckResult {
         errors.clear()
         val env = TypeEnvironment()
-        
-        // Add built-in 'input' identifier
-        env.define("input", UTLXType.Any) // Will be refined by format parser
+
+        // `$input` parses to the identifier `input`; when the caller knows its shape, say so —
+        // otherwise stay at Any, which asserts nothing.
+        env.define("input", inputType ?: UTLXType.Any)
         
         // Check the body expression
         val bodyType = inferType(program.body, env)
@@ -239,10 +312,52 @@ class TypeChecker(private val stdlib: StandardLibrary) {
             is Expression.ObjectLiteral -> {
                 val propTypes = mutableMapOf<String, UTLXType>()
 
+                // B52: `{ let f = (x) -> x * 2, r: f(21) }` — let bindings are visible to the
+                // sibling properties, which is how the interpreter binds them. The checker
+                // ignored `letBindings` entirely and reused the outer env for every property,
+                // so a call to a let-bound lambda resolved nowhere. That was harmless while an
+                // unresolved callee was silently treated as a variable; once B52 made an
+                // unresolved callee an "Undefined function", it became a false error.
+                val scope = if (expr.letBindings.isEmpty()) env else {
+                    val child = env.createChild()
+                    for (binding in expr.letBindings) {
+                        child.define(binding.name, inferType(binding.value, child))
+                    }
+                    child
+                }
+
+                // B62: a key written twice at the SAME level silently loses one of them —
+                // `{ id: $input.a.id, id: $input.b.id }` evaluates to just the second, and until
+                // now neither validate nor lint said anything. Tracked here rather than in the
+                // parser so it surfaces as a type warning (and an error under --strict), and so
+                // the daemon turns it into an LSP diagnostic the mapper can show at drop time.
+                //
+                // Only *explicit* keys count, which keeps three legitimate shapes legal:
+                //   - `{ ...base, id: "NEW" }`  a spread followed by a deliberate override
+                //   - `{ @id: "a", id: "b" }`   attributes and properties are separate namespaces
+                //   - `{ [k]: 1, [k2]: 2 }`     computed keys are unknowable statically
+                // Nesting needs no special handling: each object literal runs this branch with
+                // its own set, so `{ a: { id: 1 }, b: { id: 2 } }` is two different levels.
+                val explicitKeys = mutableSetOf<Pair<kotlin.String, Boolean>>()
+
                 for (prop in expr.properties) {
+                    if (!prop.isSpread && prop.computedKey == null && prop.key != null) {
+                        val seen = prop.key!! to prop.isAttribute
+                        if (!explicitKeys.add(seen)) {
+                            val what = if (prop.isAttribute) "attribute" else "property"
+                            errors.add(
+                                TypeError(
+                                    "Duplicate $what '${prop.key}' in the same object — the earlier " +
+                                        "one is discarded. Give one of them a different name.",
+                                    prop.location
+                                )
+                            )
+                        }
+                    }
+
                     if (prop.isSpread) {
                         // Handle spread property
-                        val spreadType = inferType(prop.value, env)
+                        val spreadType = inferType(prop.value, scope)
                         when (spreadType) {
                             is UTLXType.Object -> {
                                 // Merge properties from spread object
@@ -255,10 +370,10 @@ class TypeChecker(private val stdlib: StandardLibrary) {
                     } else if (prop.computedKey != null) {
                         // Computed property: [expr]: value — key is dynamic, type is Any
                         // We can't statically determine the key, so we skip adding to propTypes
-                        inferType(prop.value, env) // still type-check the value
+                        inferType(prop.value, scope) // still type-check the value
                     } else {
                         val key = prop.key ?: error("Non-spread property must have a key")
-                        propTypes[key] = inferType(prop.value, env)
+                        propTypes[key] = inferType(prop.value, scope)
                     }
                 }
 
@@ -301,7 +416,8 @@ class TypeChecker(private val stdlib: StandardLibrary) {
                     is UTLXType.Object -> {
                         targetType.properties[expr.property] ?: run {
                             errors.add(TypeError(
-                                "Property '${expr.property}' does not exist on object",
+                                "Property '${expr.property}' does not exist on object" +
+                                    subtractionHint(expr.property, targetType),
                                 expr.location,
                                 actual = targetType
                             ))
@@ -440,37 +556,65 @@ class TypeChecker(private val stdlib: StandardLibrary) {
             }
             
             is Expression.FunctionCall -> {
-                val funcType = inferType(expr.function, env)
-                
-                // Check if it's a known stdlib function
-                if (expr.function is Expression.Identifier) {
-                    val funcName = expr.function.name
-                    stdlib.getFunction(funcName)?.let { stdFunc ->
-                        // Validate argument count
+                val callee = expr.function
+
+                // B52: resolve a named callee as a FUNCTION before falling back to variable
+                // resolution. `inferType(expr.function, env)` used to run first and
+                // unconditionally, so an identifier in call position hit the Identifier branch
+                // and was recorded as "Undefined variable" — for real stdlib functions and
+                // typos alike — before the stdlib lookup below ever ran.
+                if (callee is Expression.Identifier) {
+                    val funcName = callee.name
+
+                    // (a) A binding of that name in scope — a lambda bound by `let` — SHADOWS
+                    // a stdlib function of the same name, so it is resolved first. The
+                    // interpreter does the same: `{ let upper = (x) -> "S", r: upper("a") }`
+                    // yields "S". Checking stdlib ahead of the environment reported a bogus
+                    // arity error for `{ let count = (a, b) -> a + b, r: count(1, 2) }` — a
+                    // script that runs fine. Such a callee falls through to the generic path
+                    // below, which resolves it as a value.
+                    if (env.lookup(funcName) == null) {
+
+                    // (b) core has a signature: check arity and argument types as before
+                    val stdFunc = stdlib.getFunction(funcName)
+                    if (stdFunc != null) {
                         if (expr.arguments.size != stdFunc.parameterTypes.size) {
                             errors.add(TypeError(
                                 "Function '$funcName' expects ${stdFunc.parameterTypes.size} arguments, got ${expr.arguments.size}",
                                 expr.location
                             ))
                         }
-                        
-                        // Check argument types
                         expr.arguments.zip(stdFunc.parameterTypes).forEach { (arg, expectedType) ->
                             val argType = inferType(arg, env)
                             if (!argType.isAssignableTo(expectedType)) {
                                 errors.add(TypeError(
-                                    "Argument type mismatch",
-                                    arg.location,
-                                    expected = expectedType,
-                                    actual = argType
+                                    "Argument type mismatch", arg.location,
+                                    expected = expectedType, actual = argType
                                 ))
                             }
                         }
-                        
                         return stdFunc.returnType
                     }
+
+                    // (c) neither a binding nor a signature. Only report when we have the
+                    // authoritative name set; otherwise we cannot distinguish "core has no
+                    // signature for this function" from "typo".
+                    if (knownFunctionNames.isNotEmpty() && funcName !in knownFunctionNames) {
+                        errors.add(TypeError(
+                            "Undefined function: $funcName",
+                            // the callee's own location, not the whole call's — the caret
+                            // must sit under the name the user mistyped
+                            callee.location
+                        ))
+                    }
+                    // Arguments are still checked for their own errors.
+                    expr.arguments.forEach { inferType(it, env) }
+                    return UTLXType.Unknown
+                    } // end: no binding of this name in scope
                 }
-                
+
+                val funcType = inferType(callee, env)
+
                 // Generic function call
                 when (funcType) {
                     is UTLXType.Function -> {
@@ -528,8 +672,15 @@ class TypeChecker(private val stdlib: StandardLibrary) {
             }
             
             is Expression.Pipe -> {
-                val sourceType = inferType(expr.source, env)
-                // In a pipe, the source becomes the first argument to the target
+                // Was `val sourceType = inferType(expr.source, env)`, from the original
+                // type_system.kt draft (4845da9e), which presumably meant to check the source type
+                // against the target's first parameter. That check was never written and the
+                // binding went unread.
+                //
+                // The CALL must stay: inferType() appends to `errors`, so dropping it would stop
+                // type-checking everything inside a pipe's source expression. Only the unused
+                // binding was removed in 1.4.0.
+                inferType(expr.source, env)
                 inferType(expr.target, env)
             }
             
@@ -542,7 +693,14 @@ class TypeChecker(private val stdlib: StandardLibrary) {
             }
             
             is Expression.Match -> {
-                val valueType = inferType(expr.value, env)
+                // Was `val valueType = inferType(expr.value, env)`, also from 4845da9e. A match
+                // subject's type could be used to check each case pattern against it (a String
+                // subject matched against a numeric literal arm is a dead arm, which B35 showed is
+                // worth catching), but that was never implemented and the binding went unread.
+                //
+                // As in the Pipe branch above, the CALL stays for its error reporting; only the
+                // unused binding was removed in 1.4.0.
+                inferType(expr.value, env)
                 val caseTypes = expr.cases.map { case ->
                     inferType(case.expression, env)
                 }

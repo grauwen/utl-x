@@ -19,22 +19,22 @@ object XmlUtilityFunctions {
             "array: Input array to process"
         ],
         returns = "Result of the operation",
-        example = "node-type(node) => \"element\"",
+        example = "nodeType(node) => \"element\"",
         tags = ["xml"],
         since = "1.0"
     )
     /**
      * Get node type (element, attribute, text, etc.)
-     * Usage: node-type(node) => "element"
+     * Usage: nodeType(node) => "element"
      */
     fun nodeType(args: List<UDM>): UDM {
-        requireArgs(args, 1, "node-type")
+        requireArgs(args, 1, "nodeType")
         val node = args[0]
 
-        // node-type only works on Objects (XML nodes)
+        // nodeType only works on Objects (XML nodes)
         if (node !is UDM.Object) {
             throw FunctionArgumentException(
-                "node-type expects an Object (XML node), but got ${getTypeDescription(node)}. " +
+                "nodeType expects an Object (XML node), but got ${getTypeDescription(node)}. " +
                 "Hint: This function is for XML nodes represented as UDM.Object."
             )
         }
@@ -66,16 +66,16 @@ object XmlUtilityFunctions {
         "attrName: Attrname value"
         ],
         returns = "Result of the operation",
-        example = "text-content(element) => \"Hello World\"",
+        example = "textContent(element) => \"Hello World\"",
         tags = ["xml"],
         since = "1.0"
     )
     /**
      * Get text content from XML element (all text nodes concatenated)
-     * Usage: text-content(element) => "Hello World"
+     * Usage: textContent(element) => "Hello World"
      */
     fun textContent(args: List<UDM>): UDM {
-        requireArgs(args, 1, "text-content")
+        requireArgs(args, 1, "textContent")
         val element = args[0]
         
         return when (element) {
@@ -179,16 +179,16 @@ object XmlUtilityFunctions {
         "attrName: Attrname value"
         ],
         returns = "Boolean indicating the result",
-        example = "has-attribute(element, \"id\") => true",
+        example = "hasAttribute(element, \"id\") => true",
         tags = ["xml"],
         since = "1.0"
     )
     /**
      * Check if element has attribute
-     * Usage: has-attribute(element, "id") => true
+     * Usage: hasAttribute(element, "id") => true
      */
     fun hasAttribute(args: List<UDM>): UDM {
-        requireArgs(args, 2, "has-attribute")
+        requireArgs(args, 2, "hasAttribute")
         val element = args[0]
         val attrName = args[1].asString()
 
@@ -216,16 +216,16 @@ object XmlUtilityFunctions {
             "array: Input array to process"
         ],
         returns = "Result of the operation",
-        example = "child-count(element) => 5",
+        example = "childCount(element) => 5",
         tags = ["xml"],
         since = "1.0"
     )
     /**
      * Count child elements
-     * Usage: child-count(element) => 5
+     * Usage: childCount(element) => 5
      */
     fun childCount(args: List<UDM>): UDM {
-        requireArgs(args, 1, "child-count")
+        requireArgs(args, 1, "childCount")
         val element = args[0]
 
         return when (element) {
@@ -258,16 +258,16 @@ object XmlUtilityFunctions {
             "array: Input array to process"
         ],
         returns = "Result of the operation",
-        example = "child-names(element) => [\"Order\", \"Customer\", \"Items\"]",
+        example = "childNames(element) => [\"Order\", \"Customer\", \"Items\"]",
         tags = ["xml"],
         since = "1.0"
     )
     /**
      * Get child element names
-     * Usage: child-names(element) => ["Order", "Customer", "Items"]
+     * Usage: childNames(element) => ["Order", "Customer", "Items"]
      */
     fun childNames(args: List<UDM>): UDM {
-        requireArgs(args, 1, "child-names")
+        requireArgs(args, 1, "childNames")
         val element = args[0]
 
         return when (element) {
@@ -299,35 +299,30 @@ object XmlUtilityFunctions {
         }
     }
     
-    @UTLXFunction(
-        description = "Get parent element (if metadata available)",
-        minArgs = 1,
-        maxArgs = 1,
-        category = "XML",
-        parameters = [
-            "element: Element value"
-        ],
-        returns = "Result of the operation",
-        example = "parent(element) => parentElement",
-        tags = ["xml"],
-        since = "1.0"
-    )
-    /**
-     * Get parent element (if metadata available)
-     * Usage: parent(element) => parentElement
-     */
-    fun parent(args: List<UDM>): UDM {
-        requireArgs(args, 1, "parent")
-        val element = args[0]
-        
-        return when (element) {
-            is UDM.Object -> {
-                element.properties["__parent"] ?: UDM.Scalar(null)
-            }
-            else -> UDM.Scalar(null)
-        }
-    }
-    
+    // `parent(element)` was removed in 2026-11-13. It read a `__parent` property, and **no
+    // parser has ever written one** — the readers set `__nodeName`, `__nsContext`,
+    // `__schemaType` and the `__xsd*` keys, never `__parent` — so it returned null for every
+    // document UTL-X can parse, from its first commit (2025-10-14) onwards. It had no callers.
+    //
+    // Its unit test passed because it hand-built the property:
+    //
+    //     val element = UDM.Object(mutableMapOf("__parent" to parent))
+    //
+    // which is why a registered, documented, green-tested function could be dead for a year.
+    //
+    // Implementing it properly would mean parent pointers in the UDM — a back-reference in a
+    // tree that is currently cheap to copy and share, and that would have to survive every
+    // transformation that rebuilds a node. That is a real design decision, not an oversight to
+    // patch, and nothing has asked for it.
+    //
+    // For the case people actually have — flat records linked by a parent key, as in SAP IDoc
+    // segments or EDI — use `nestBy()`, which was built for exactly that (F03):
+    //
+    //     nestBy($input.orders, $input.lines, (o) -> o.orderId, (l) -> l.orderId, "lines")
+    //
+    // IDoc parent/child is a key join, not structural containment, so a tree pointer would not
+    // have served it even if implemented. See B58.
+
     @UTLXFunction(
         description = "Get element path (like XPath)",
         minArgs = 1,
@@ -337,16 +332,16 @@ object XmlUtilityFunctions {
             "element: Element value"
         ],
         returns = "Result of the operation",
-        example = "element-path(element) => \"/Order/Customer/Name\"",
+        example = "elementPath(element) => \"/Order/Customer/Name\"",
         tags = ["xml"],
         since = "1.0"
     )
     /**
      * Get element path (like XPath)
-     * Usage: element-path(element) => "/Order/Customer/Name"
+     * Usage: elementPath(element) => "/Order/Customer/Name"
      */
     fun elementPath(args: List<UDM>): UDM {
-        requireArgs(args, 1, "element-path")
+        requireArgs(args, 1, "elementPath")
         val element = args[0]
         
         return when (element) {
@@ -368,16 +363,16 @@ object XmlUtilityFunctions {
             "element: Element value"
         ],
         returns = "Boolean indicating the result",
-        example = "is-empty-element(element) => false",
+        example = "isEmptyElement(element) => false",
         tags = ["xml"],
         since = "1.0"
     )
     /**
      * Check if element is empty (no children, no text)
-     * Usage: is-empty-element(element) => false
+     * Usage: isEmptyElement(element) => false
      */
     fun isEmptyElement(args: List<UDM>): UDM {
-        requireArgs(args, 1, "is-empty-element")
+        requireArgs(args, 1, "isEmptyElement")
         val element = args[0]
 
         return when (element) {
@@ -411,16 +406,16 @@ object XmlUtilityFunctions {
             "text: Text value"
         ],
         returns = "Result of the operation",
-        example = "xml-escape(\"<tag>\") => \"&lt;tag&gt;\"",
+        example = "xmlEscape(\"<tag>\") => \"&lt;tag&gt;\"",
         tags = ["xml"],
         since = "1.0"
     )
     /**
      * Escape XML special characters
-     * Usage: xml-escape("<tag>") => "&lt;tag&gt;"
+     * Usage: xmlEscape("<tag>") => "&lt;tag&gt;"
      */
     fun xmlEscape(args: List<UDM>): UDM {
-        requireArgs(args, 1, "xml-escape")
+        requireArgs(args, 1, "xmlEscape")
         val text = args[0].asString()
         
         val escaped = text
@@ -488,16 +483,16 @@ object XmlUtilityFunctions {
             "text: Text value"
         ],
         returns = "Result of the operation",
-        example = "xml-unescape(\"&lt;tag&gt;\") => \"<tag>\"",
+        example = "xmlUnescape(\"&lt;tag&gt;\") => \"<tag>\"",
         tags = ["xml"],
         since = "1.0"
     )
     /**
      * Unescape XML special characters
-     * Usage: xml-unescape("&lt;tag&gt;") => "<tag>"
+     * Usage: xmlUnescape("&lt;tag&gt;") => "<tag>"
      */
     fun xmlUnescape(args: List<UDM>): UDM {
-        requireArgs(args, 1, "xml-unescape")
+        requireArgs(args, 1, "xmlUnescape")
         val text = args[0].asString()
         
         val unescaped = text

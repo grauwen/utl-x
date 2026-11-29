@@ -1,6 +1,8 @@
 package com.glomidco.utlx.formats.json
 
 import com.glomidco.utlx.core.udm.UDM
+import com.glomidco.utlx.core.format.ParseOptions
+import com.glomidco.utlx.core.format.ExactNumber
 import java.io.Reader
 import java.io.StringReader
 
@@ -15,19 +17,25 @@ import java.io.StringReader
  * - array → UDM.Array
  * - object → UDM.Object
  */
-class JSONParser(private val source: Reader) {
+class JSONParser(
+    private val source: Reader,
+    // Parse profile: per-profile depth bound (B32) + duplicate-key policy (B31). Deployment policy,
+    // not data/header-driven; default STANDARD. See core/format/ParseOptions + parser-strictness-profiles.md.
+    private val options: ParseOptions = ParseOptions.standard()
+) {
     private var current = 0
     private var line = 1
     private var column = 1
     private val text = source.readText()
+    private var depth = 0
 
-    constructor(json: String) : this(StringReader(json))
+    constructor(json: String, options: ParseOptions = ParseOptions.standard()) : this(StringReader(json), options)
 
     /**
      * B20: Construct from raw bytes. JSON MUST be UTF-8 per RFC 8259.
      * Strips UTF-8 BOM (EF BB BF) if present.
      */
-    constructor(bytes: ByteArray) : this(StringReader(decodeJsonBytes(bytes)))
+    constructor(bytes: ByteArray, options: ParseOptions = ParseOptions.standard()) : this(StringReader(decodeJsonBytes(bytes)), options)
     
     /**
      * Parse JSON to UDM
@@ -51,16 +59,25 @@ class JSONParser(private val source: Reader) {
     }
     
     private fun parseValue(): UDM {
-        skipWhitespace()
-        
-        return when (peek()) {
-            '{' -> parseObject()
-            '[' -> parseArray()
-            '"' -> parseString()
-            't', 'f' -> parseBoolean()
-            'n' -> parseNull()
-            '-', in '0'..'9' -> parseNumber()
-            else -> throw JSONParseException("Unexpected character: ${peek()}", line, column)
+        // B32: bound recursion depth before descending (check-then-increment; decrement in finally).
+        if (depth >= options.maxDepth) {
+            throw JSONParseException("Maximum nesting depth (${options.maxDepth}) exceeded", line, column)
+        }
+        depth++
+        try {
+            skipWhitespace()
+
+            return when (peek()) {
+                '{' -> parseObject()
+                '[' -> parseArray()
+                '"' -> parseString()
+                't', 'f' -> parseBoolean()
+                'n' -> parseNull()
+                '-', in '0'..'9' -> parseNumber()
+                else -> throw JSONParseException("Unexpected character: ${peek()}", line, column)
+            }
+        } finally {
+            depth--
         }
     }
     
@@ -86,6 +103,10 @@ class JSONParser(private val source: Reader) {
                 
                 // Parse value
                 val value = parseValue()
+                // B31: duplicate-key policy — reject under standard/strict, last-wins under lenient.
+                if (!options.allowDuplicateKeys && properties.containsKey(key)) {
+                    throw JSONParseException("Duplicate object key: '$key'", line, column)
+                }
                 properties[key] = value
                 
                 skipWhitespace()
@@ -209,13 +230,11 @@ class JSONParser(private val source: Reader) {
         
         val numStr = text.substring(start, current)
 
-        // Try integer first (preserves Int64 precision)
-        if (!numStr.contains('.') && !numStr.contains('e') && !numStr.contains('E')) {
-            numStr.toLongOrNull()?.let { return UDM.Scalar.number(it) }
-        }
-
-        // Fall back to Double for decimals and scientific notation
-        val value = numStr.toDoubleOrNull()
+        // B35: represent the number as exactly as its written form allows — Long/BigInteger for
+        // integers (as before, now unbounded), BigDecimal for plain decimals so `100.10` keeps its
+        // scale, Double only for exponent and special forms. Acceptance is unchanged, so the error
+        // below still fires for exactly the lexemes it did before.
+        val value = ExactNumber.ofOrNull(numStr)
             ?: throw JSONParseException("Invalid number: $numStr", line, column)
 
         return UDM.Scalar.number(value)

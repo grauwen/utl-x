@@ -4,6 +4,7 @@ package com.glomidco.utlx.stdlib
 import com.glomidco.utlx.core.udm.UDM
 import kotlin.reflect.full.*
 import com.glomidco.utlx.stdlib.array.*
+import com.glomidco.utlx.stdlib.validate.ValidateFunctions
 import com.glomidco.utlx.stdlib.string.*
 import com.glomidco.utlx.stdlib.math.*
 import com.glomidco.utlx.stdlib.date.*
@@ -54,6 +55,21 @@ object StandardLibrary {
     init {
         registerAllFunctions()
     }
+
+    /**
+     * The names UTL-X itself ships, snapshotted once registration finishes.
+     *
+     * `registerFunction` lets a host add functions to this singleton at runtime, so `functions`
+     * is not a constant: anything added later is indistinguishable from a built-in by inspection
+     * alone. The build-time catalogue, by contrast, only ever contains built-ins — so comparing
+     * the two (B68's invariant) is only meaningful against this snapshot. Declared AFTER the
+     * init block on purpose: Kotlin initialises in declaration order, so this sees the finished
+     * registration.
+     */
+    private val builtInNames: Set<String> = functions.keys.toSet()
+
+    /** Names UTL-X ships, excluding anything a host registered at runtime. */
+    fun getBuiltInFunctionNames(): Set<String> = builtInNames
     
     fun getFunction(name: String): UTLXFunction? = functions[name]
     fun hasFunction(name: String): Boolean = functions.containsKey(name)
@@ -194,68 +210,87 @@ object StandardLibrary {
        // F11: XMLDSig verification (Peppol/WS-Security)
        registerXMLDSigFunctions()
 
+       // F21: semantic validation (validate.* — %utlx 1.1, since-gated)
+       registerValidateFunctions()
+
+    }
+
+    private fun registerValidateFunctions() {
+        register("validate.assert", ValidateFunctions::assert)
+        register("validate.all", ValidateFunctions::all)
+        register("validate.required", ValidateFunctions::required)
+        // F32: the guard rule library's field allow-list, promoted into the core set.
+        register("validate.onlyFields", ValidateFunctions::onlyFields)
+        register("validate.absent", ValidateFunctions::absent)
+        register("validate.inRange", ValidateFunctions::inRange)
+        register("validate.oneOf", ValidateFunctions::oneOf)
+        register("validate.matches", ValidateFunctions::matches)
+        register("validate.isoDate", ValidateFunctions::isoDate)
+        register("validate.unique", ValidateFunctions::unique)
+        register("validate.mutuallyExclusive", ValidateFunctions::mutuallyExclusive)
+        register("validate.atLeastOne", ValidateFunctions::atLeastOne)
     }
 
     private fun registerAdvancedRegexFunctions() {
         // Core regex analysis
         register("analyzeString", AdvancedRegexFunctions::analyzeString)
-        // register("analyze-string", AdvancedRegexFunctions::analyzeString) // XSLT compatibility
+        // registerAlias("analyze-string", "analyzeString", "XPath/XSLT-style spelling") // XSLT compatibility
         
         // Group extraction
         register("regexGroups", AdvancedRegexFunctions::regexGroups)
-        // register("regex-groups", AdvancedRegexFunctions::regexGroups)
+        // registerAlias("regex-groups", "regexGroups", "XPath/XSLT-style spelling")
         register("regexNamedGroups", AdvancedRegexFunctions::regexNamedGroups)
-        // register("regex-named-groups", AdvancedRegexFunctions::regexNamedGroups)
+        // registerAlias("regex-named-groups", "regexNamedGroups", "XPath/XSLT-style spelling")
         
         // Advanced matching
         register("findAllMatches", AdvancedRegexFunctions::findAllMatches)
-        // register("find-all-matches", AdvancedRegexFunctions::findAllMatches)
+        // registerAlias("find-all-matches", "findAllMatches", "XPath/XSLT-style spelling")
         register("splitWithMatches", AdvancedRegexFunctions::splitWithMatches)
-        // register("split-with-matches", AdvancedRegexFunctions::splitWithMatches)
+        // registerAlias("split-with-matches", "splitWithMatches", "XPath/XSLT-style spelling")
         
         // Validation and replacement
         register("matchesWhole", AdvancedRegexFunctions::matchesWhole)
-        // register("matches-whole", AdvancedRegexFunctions::matchesWhole)
+        // registerAlias("matches-whole", "matchesWhole", "XPath/XSLT-style spelling")
         register("replaceWithFunction", AdvancedRegexFunctions::replaceWithFunction)
-        //register("replace-with-function", AdvancedRegexFunctions::replaceWithFunction)
+        //registerAlias("replace-with-function", "replaceWithFunction", "XPath/XSLT-style spelling")
     }
     
     private fun registerGeospatialFunctions() {
         // Distance calculations
         register("distance", GeospatialFunctions::distance)
-        register("geoDistance", GeospatialFunctions::distance) // Alias
-        // register("geo-distance", GeospatialFunctions::distance)
+        registerAlias("geoDistance", "distance", "geo-prefixed spelling") // Alias
+        // registerAlias("geo-distance", "distance", "XPath/XSLT-style spelling")
         
         register("bearing", GeospatialFunctions::bearing)
-        register("geoBearing", GeospatialFunctions::bearing)
-        // register("geo-bearing", GeospatialFunctions::bearing)
+        registerAlias("geoBearing", "bearing", "geo-prefixed spelling")
+        // registerAlias("geo-bearing", "bearing", "XPath/XSLT-style spelling")
         
         // Geofencing
         register("isPointInCircle", GeospatialFunctions::isPointInCircle)
-        // register("is-point-in-circle", GeospatialFunctions::isPointInCircle)
-        register("inCircle", GeospatialFunctions::isPointInCircle) // Short alias
+        // registerAlias("is-point-in-circle", "isPointInCircle", "XPath/XSLT-style spelling")
+        registerAlias("inCircle", "isPointInCircle", "short form") // Short alias
         
         register("isPointInPolygon", GeospatialFunctions::isPointInPolygon)
-        // register("is-point-in-polygon", GeospatialFunctions::isPointInPolygon)
-        register("inPolygon", GeospatialFunctions::isPointInPolygon) // Short alias
+        // registerAlias("is-point-in-polygon", "isPointInPolygon", "XPath/XSLT-style spelling")
+        registerAlias("inPolygon", "isPointInPolygon", "short form") // Short alias
         
         // Utilities
         register("midpoint", GeospatialFunctions::midpoint)
-        register("geoMidpoint", GeospatialFunctions::midpoint)
-        // register("geo-midpoint", GeospatialFunctions::midpoint)
+        registerAlias("geoMidpoint", "midpoint", "geo-prefixed spelling")
+        // registerAlias("geo-midpoint", "midpoint", "XPath/XSLT-style spelling")
         
         register("destinationPoint", GeospatialFunctions::destinationPoint)
-        // register("destination-point", GeospatialFunctions::destinationPoint)
-        register("geoDestination", GeospatialFunctions::destinationPoint)
+        // registerAlias("destination-point", "destinationPoint", "XPath/XSLT-style spelling")
+        registerAlias("geoDestination", "destinationPoint", "geo-prefixed spelling")
         
         register("boundingBox", GeospatialFunctions::boundingBox)
-        // register("bounding-box", GeospatialFunctions::boundingBox)
-        register("geoBounds", GeospatialFunctions::boundingBox)
+        // registerAlias("bounding-box", "boundingBox", "XPath/XSLT-style spelling")
+        registerAlias("geoBounds", "boundingBox", "geo-prefixed spelling")
         
         // Validation
         register("isValidCoordinates", GeospatialFunctions::isValidCoordinates)
-        // register("is-valid-coordinates", GeospatialFunctions::isValidCoordinates)
-        register("validCoords", GeospatialFunctions::isValidCoordinates) // Short alias
+        // registerAlias("is-valid-coordinates", "isValidCoordinates", "XPath/XSLT-style spelling")
+        registerAlias("validCoords", "isValidCoordinates", "short form") // Short alias
     }
 
     private fun registerRegionalFunctions() {
@@ -264,17 +299,26 @@ object StandardLibrary {
         register("parseEUNumber", RegionalNumberFunctions::parseEUNumber)
         register("parseFrenchNumber", RegionalNumberFunctions::parseFrenchNumber)
         register("parseSwissNumber", RegionalNumberFunctions::parseSwissNumber)
+        register("parseNordicNumber", RegionalNumberFunctions::parseNordicNumber)
+        register("parseIndianNumber", RegionalNumberFunctions::parseIndianNumber)
 
         // Regional number rendering/formatting functions
         register("renderUSNumber", RegionalNumberFunctions::renderUSNumber)
         register("renderEUNumber", RegionalNumberFunctions::renderEUNumber)
         register("renderFrenchNumber", RegionalNumberFunctions::renderFrenchNumber)
         register("renderSwissNumber", RegionalNumberFunctions::renderSwissNumber)
+        register("renderNordicNumber", RegionalNumberFunctions::renderNordicNumber)
+        register("renderIndianNumber", RegionalNumberFunctions::renderIndianNumber)
     }
 
     private fun registerCoreFunctions() {
         // CoreFunctions already use List<UDM> signature, so these work directly
-        register("if", CoreFunctions::ifThenElse)
+        // Registered as `if` until 1.4.5, which was never reachable: `if` is a lexer keyword
+        // (token_types.kt) whose if-expression rule the parser claims first, so `if(c, a, b)` dies
+        // with "Expected ')' after condition" (B70). `conditional` says what it does - it selects
+        // between two VALUES, and unlike the syntax it evaluates both. The Kotlin method carries
+        // the same name, so nothing has to be mapped (F34).
+        register("conditional", CoreFunctions::conditional)
         register("coalesce", CoreFunctions::coalesce)
         // generateUuid moved to registerUUIDFunctions (was duplicate of generateUuidV4)
         register("default", CoreFunctions::default)
@@ -326,11 +370,18 @@ object StandardLibrary {
         register("toTitleCase", StringFunctions::toTitleCase)
         register("trim", StringFunctions::trim)
         register("substring", StringFunctions::substring)
-        //register("concat", StringFunctions::concat) // concat now resides in coreFunctions to handel concat of string, array, obejct, binary etc
         register("split", StringFunctions::split)
-        register("joinBy", StringFunctions::join)  //join used in SQL style join, rename to joinBy according to DW style
+        // B50: `join(array, delimiter)` is the STRING join — a deliberate deviation from
+        // DataWeave (which uses Strings::joinBy for this and Arrays::join for the relational
+        // one). UTL-X's `*By` convention is stronger: 13 of 14 `*By` functions take a
+        // criteria function over an array, so `joinBy` with a plain delimiter reads wrong.
+        // The codebase already chose `split` over DataWeave's `splitBy` for the same reason.
+        register("join", StringFunctions::join)
+        // Legacy alias: `joinBy` was the registered name for the string join from
+        // 2025-10-16 until 2026-11-12, and FunctionsTest asserts it. Kept so a year of
+        // scripts — and anyone arriving from DataWeave — keeps working.
+        registerAlias("joinBy", "join", "Legacy name; also DataWeave's name for the string join")
         register("replace", StringFunctions::replace)
-        //register("contains", StringFunctions::contains)//contains function moved to UDM layer so now it can work with Strings and Arrays, with convention: objects check keys only
         register("startsWith", StringFunctions::startsWith)
         register("endsWith", StringFunctions::endsWith)
         register("length", StringFunctions::length)
@@ -356,13 +407,11 @@ object StandardLibrary {
         register("rightTrim", MoreStringFunctions::rightTrim)
         register("translate", MoreStringFunctions::translate)
         register("reverseString", MoreStringFunctions::reverse) // Renamed to avoid conflict with array reverse
-        //register("isEmpty", MoreStringFunctions::isEmpty)// now generic UDM isEmpty check for all types: strings, arrays, objects, binary, numbers, datetime
         register("isBlank", MoreStringFunctions::isBlank)
         register("charAt", MoreStringFunctions::charAt)
         register("charCodeAt", MoreStringFunctions::charCodeAt)
         register("fromCharCode", MoreStringFunctions::fromCharCode)
         register("capitalize", MoreStringFunctions::capitalize)
-        // register("titleCase", MoreStringFunctions::titleCase) // DUPLICATE: titleCase already registered in CaseFunctions
 
         // Case conversion functions (to various formats)
         register("camelCase", CaseFunctions::camelCase)
@@ -417,7 +466,7 @@ object StandardLibrary {
         register("sort", ArrayFunctions::sort)
         register("sortBy", ArrayFunctions::sortBy)
         register("first", ArrayFunctions::first)
-        register("head", ArrayFunctions::first) //alias for first
+        registerAlias("head", "first", "Legacy naming - use first") //alias for first
         register("last", ArrayFunctions::last)
         register("take", ArrayFunctions::take)
         register("drop", ArrayFunctions::drop)
@@ -431,6 +480,9 @@ object StandardLibrary {
         register("distinct", ArrayFunctions::distinct)
         register("distinctBy", ArrayFunctions::distinctBy)
         register("union", ArrayFunctions::union)
+        // B71: array concatenation used to be reachable only through the type-dispatching
+        // `concat`. Distinct from `union` directly above, which de-duplicates.
+        register("arrayConcat", MoreArrayFunctions::arrayConcat)
         register("intersect", ArrayFunctions::intersect)
         register("difference", ArrayFunctions::difference)
         register("symmetricDifference", ArrayFunctions::symmetricDifference)
@@ -465,7 +517,6 @@ object StandardLibrary {
 
         // Critical array utilities
         register("compact", CriticalArrayFunctions::compact)
-        // register("findIndex", CriticalArrayFunctions::findIndex) // DUPLICATE: findIndex already registered in ArrayFunctions
         register("findLastIndex", CriticalArrayFunctions::findLastIndex)
  
        // Advanced functional operations
@@ -483,10 +534,18 @@ object StandardLibrary {
         register("pow", MathFunctions::pow)
         register("sqrt", MathFunctions::sqrt)
         register("random", MathFunctions::random)
+        // B38: so a mapping can test a computed value before the JSON serialiser refuses it.
+        register("isNaN", MathFunctions::isNaN)
+        register("isInfinite", MathFunctions::isInfinite)
+        register("isFinite", MathFunctions::isFinite)
         
         // Extended math
         register("formatNumber", ExtendedMathFunctions::formatNumber)
         register("parseInt", ExtendedMathFunctions::parseInt)
+        // B69: the fallback-on-failure capability, which had been sitting unregistered in
+        // ConversionFunctions. Exposed as its own name because `parseInt` throws and a thrown
+        // error cannot be caught in UTL-X.
+        register("parseIntOr", ExtendedMathFunctions::parseIntOr)
         // parseFloat is registered in registerConversionFunctions() alongside parseNumber/parseDouble.
 
         // Statistical functions
@@ -502,7 +561,14 @@ object StandardLibrary {
     private fun registerDateFunctions() {
         // Basic date functions
         register("now", DateFunctions::now)
+        // F26 (issue #7): epoch conversion, for sinks that want a numeric timestamp
+        register("toEpochMillis", DateFunctions::toEpochMillis)
+        register("toEpochMicros", DateFunctions::toEpochMicros)
+        register("fromEpochMillis", DateFunctions::fromEpochMillis)
+        register("fromEpochMicros", DateFunctions::fromEpochMicros)
         register("parseDate", DateFunctions::parseDate)
+        // B69: as parseIntOr. The fallback is argument two - parseDate's third is the locale.
+        register("parseDateOr", DateFunctions::parseDateOr)
         register("toDate", DateFunctions::toDate)  // Conversion alias
         register("formatDate", DateFunctions::formatDate)
         register("addDays", DateFunctions::addDays)
@@ -674,11 +740,19 @@ object StandardLibrary {
         register("namespaceUri", QNameFunctions::namespaceUri)
         register("qualifiedName", QNameFunctions::qualifiedName)
         register("namespacePrefix", QNameFunctions::namespacePrefix)
-        register("resolveQname", QNameFunctions::resolveQName)
-        register("createQname", QNameFunctions::createQName)
+        // QName = *qualified* name, so the N is capital — the spelling TIBCO BusinessWorks uses,
+        // the one the Kotlin methods already had, and the one docs/stdlib/stdlib-complete-reference.md
+        // already documents. Only `register` said "Qname", which made the documented name
+        // uncallable (B68). The old spelling stays callable as an alias: scripts written against
+        // it must keep working.
+        register("resolveQName", QNameFunctions::resolveQName)
+        register("createQName", QNameFunctions::createQName)
         register("hasNamespace", QNameFunctions::hasNamespace)
         register("getNamespaces", QNameFunctions::getNamespaces)
-        register("matchesQname", QNameFunctions::matchesQName)
+        register("matchesQName", QNameFunctions::matchesQName)
+        registerAlias("resolveQname", "resolveQName", "pre-1.4.5 spelling - use resolveQName")
+        registerAlias("createQname", "createQName", "pre-1.4.5 spelling - use createQName")
+        registerAlias("matchesQname", "matchesQName", "pre-1.4.5 spelling - use matchesQName")
         
         // XML utility functions
         register("nodeType", XmlUtilityFunctions::nodeType)
@@ -688,7 +762,8 @@ object StandardLibrary {
         register("hasAttribute", XmlUtilityFunctions::hasAttribute)
         register("childCount", XmlUtilityFunctions::childCount)
         register("childNames", XmlUtilityFunctions::childNames)
-        register("parent", XmlUtilityFunctions::parent)
+        // B58: `parent` removed — it read a `__parent` property no parser writes.
+        // For flat records linked by a parent key (IDoc, EDI), use nestBy() (F03).
         register("elementPath", XmlUtilityFunctions::elementPath)
         register("isEmptyElement", XmlUtilityFunctions::isEmptyElement)
         register("hasContent", XmlUtilityFunctions::hasContent)
@@ -784,7 +859,6 @@ object StandardLibrary {
     // CRITICAL: Number parsing (used in examples!)
          register("parseNumber", ConversionFunctions::parseNumber)
          register("toNumber", ConversionFunctions::toNumber)
-         // register("parseInt", ConversionFunctions::parseInt) // DUPLICATE: parseInt already registered in ExtendedMathFunctions
          // B25: parseFloat lives here with its conversion siblings; delegates to parseNumber so it
          // strips grouping/currency separators ("1,234.56"). (Was previously registered from
          // ExtendedMathFunctions with a plain toDouble() that failed on commas.)
@@ -799,7 +873,6 @@ object StandardLibrary {
          register("toBoolean", ConversionFunctions::toBoolean)
        
          // Date conversion
-         // register("parseDate", ConversionFunctions::parseDate) // DUPLICATE: parseDate already registered in DateFunctions
        
          // Collection conversion
          register("toArray", ConversionFunctions::toArray)
@@ -988,8 +1061,8 @@ object StandardLibrary {
         register("validateJsonPatch", com.glomidco.utlx.stdlib.json.JsonPatchFunctions::validateJsonPatch)
 
         // Aliases for compatibility with Tibco BW\
-        register("tibco_parse", SerializationFunctions::parse)
-        register("tibco_render", SerializationFunctions::render)
+        registerAlias("tibco_parse", "parse", "TIBCO compatibility")
+        registerAlias("tibco_render", "render", "TIBCO compatibility")
 
         // Schema Serialization functions (Tier 2)
         register("parseAvroSchema", SchemaSerializationFunctions::parseAvroSchema)
@@ -1023,7 +1096,7 @@ object StandardLibrary {
      * SQL-style joins for combining arrays based on key matching
      */
     private fun registerJoinFunctions() {
-        register("join", JoinFunctions::join)
+        register("innerJoin", JoinFunctions::innerJoin)   // relational; see leftJoin/rightJoin/fullOuterJoin/crossJoin
         register("leftJoin", JoinFunctions::leftJoin)
         register("rightJoin", JoinFunctions::rightJoin)
         register("fullOuterJoin", JoinFunctions::fullOuterJoin)
@@ -1092,7 +1165,7 @@ object StandardLibrary {
         
         // UUID v4 generation (random) — canonical name + alias
         register("generateUuidV4", UUIDFunctions::generateUuidV4)
-        register("generateUuid", UUIDFunctions::generateUuidV4) // alias — backwards compatible
+        registerAlias("generateUuid", "generateUuidV4", "Legacy name predating the versioned UUID functions")
     }
 
     private fun registerCompressionFunctions() {
@@ -1204,7 +1277,6 @@ object StandardLibrary {
         register("sumBy", EnhancedArrayFunctions::sumBy)
         register("maxBy", EnhancedArrayFunctions::maxBy)
         register("minBy", EnhancedArrayFunctions::minBy)
-        // register("distinctBy", EnhancedArrayFunctions::distinctBy) // DUPLICATE: distinctBy already registered in ArrayFunctions
         register("avgBy", EnhancedArrayFunctions::avgBy)
     }
 
@@ -1310,13 +1382,16 @@ object StandardLibrary {
      * Scans all @UTLXFunction annotations across stdlib and builds a comprehensive registry
      * with metadata for documentation, autocomplete, and function discovery.
      */
-    fun exportRegistry(): FunctionRegistry {
+    fun exportRegistry(languageVersion: String = "1.0"): FunctionRegistry {
         val allFunctions = mutableListOf<FunctionInfo>()
 
         // List of all function object classes to scan
         val functionClasses = listOf(
             // Core functions
             com.glomidco.utlx.stdlib.core.CoreFunctions::class,
+            // validate.* is scanned here but FILTERED OUT by version unless languageVersion ≥ 1.1 (its
+            // namespace min-version). So the default/base (1.0) IDE list excludes it; a 1.1 context includes it.
+            com.glomidco.utlx.stdlib.validate.ValidateFunctions::class,
             com.glomidco.utlx.stdlib.core.DebugFunctions::class,
             com.glomidco.utlx.stdlib.core.RuntimeFunctions::class,
 
@@ -1446,7 +1521,11 @@ object StandardLibrary {
                     .firstOrNull()
 
                 if (annotation != null) {
-                    allFunctions.add(convertAnnotationToFunctionInfo(member.name, annotation))
+                    // B68: an explicit `name` wins over the Kotlin method name. Where the two
+                    // differ the method name is an implementation detail (`isLeapYearFunc`,
+                    // `ifThenElse`) and advertising it gave users a name they cannot call.
+                    allFunctions.add(convertAnnotationToFunctionInfo(
+                        annotation.name.ifEmpty { member.name }, annotation))
                 }
             }
         }
@@ -1474,16 +1553,25 @@ object StandardLibrary {
             }
         }
 
+        // F21: filter by language version. validate.* (category "Validation") is the %utlx 1.1 namespace —
+        // hidden unless languageVersion ≥ 1.1. (FunctionInfo.name here is the bare method name — e.g.
+        // "assert", not "validate.assert" — so we key on category; the version threshold comes from the
+        // shared LanguageNamespaces policy.) Default "1.0" ⇒ the base list (backward compatible: no
+        // validate.*). Every other (ungated) function always shows.
+        val validateMin = com.glomidco.utlx.core.semantic.LanguageNamespaces.NAMESPACE_MIN_VERSION["validate"] ?: "1.1"
+        val validateHidden = com.glomidco.utlx.core.semantic.LanguageNamespaces.compareVersions(languageVersion, validateMin) < 0
+        val visible = allFunctions.filter { !(validateHidden && it.category == "Validation") }
+
         // Group by category
-        val categories = allFunctions
+        val categories = visible
             .groupBy { it.category }
             .mapValues { it.value.sortedBy { func -> func.name } }
 
         return FunctionRegistry(
             version = "1.0.0",
             generatedAt = java.time.Instant.now().toString(),
-            totalFunctions = allFunctions.size,
-            functions = allFunctions.sortedBy { it.name },
+            totalFunctions = visible.size,
+            functions = visible.sortedBy { it.name },
             categories = categories
         )
     }

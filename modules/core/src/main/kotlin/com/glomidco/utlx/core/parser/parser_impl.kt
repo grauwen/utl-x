@@ -4,6 +4,7 @@ import mu.KotlinLogging
 import com.glomidco.utlx.core.ast.*
 import com.glomidco.utlx.core.lexer.Token
 import com.glomidco.utlx.core.lexer.TokenType
+import com.glomidco.utlx.core.format.ExactNumber
 
 private val logger = KotlinLogging.logger {}
 
@@ -64,7 +65,7 @@ class Parser(
             logger.debug(e) { "Parse exception: ${e.message}" }
 
             // Enhance error message with contextual help
-            val enhancedError = ParseErrorEnhancer.enhance(e, source, tokens, current)
+            val enhancedError = ParseErrorEnhancer.enhance(e, tokens, current)
 
             // If we already have errors (from error() calls), don't duplicate
             // Otherwise, add the exception as an error
@@ -90,7 +91,10 @@ class Parser(
 
         // PASS 2: Parse header section (tokens before separator)
         currentSection = ScriptSection.HEADER
-        val savedPosition = current
+        // Removed in 1.4.0: `val savedPosition = current`, added with the header/body split
+        // (9e2dc4ae) so the parser could restore its position after reading the header. The
+        // two-pass design made that unnecessary -- PASS 2 jumps straight to separatorIndex below
+        // -- and nothing ever read it.
         val header = parseHeaderWithBoundary(separatorIndex)
 
         // Move to separator and consume it
@@ -110,6 +114,15 @@ class Parser(
         while (!isAtEnd()) {
             val expr = parseExpression()
             allExpressions.add(expr)
+
+            // B61: accept an explicit `;` or `,` between top-level expressions, as F02 already does
+            // inside a block. Newlines work here by being whitespace the parser never sees, so this
+            // loop had no separator handling at all and `let x = 1;` — the form F02's own document
+            // gives as valid — died with "Expected expression" on the semicolon.
+            //
+            // Exactly one separator is consumed, not a run of them: `let a = 1;; let b = 2` stays an
+            // error, because a doubled separator is a typo, not a style.
+            match(TokenType.SEMICOLON) || match(TokenType.COMMA)
         }
 
         // Separate let bindings (including function definitions) from other expressions
@@ -318,8 +331,10 @@ class Parser(
         }
 
         if (nameTokens.isEmpty()) {
+            // error() records the ParseError and throws (its return type is Nothing), so the
+            // `return ""` that used to follow was unreachable and was removed in 1.4.0. The same
+            // applies to the placeholder values removed from the two when-branches below.
             error("Expected input/output name")
-            return ""
         }
 
         // Concatenate all lexemes to form the name
@@ -483,10 +498,8 @@ class Parser(
                     check(TokenType.IDENTIFIER) -> advance().lexeme
                     check(TokenType.INPUT) -> advance().lexeme
                     check(TokenType.OUTPUT) -> advance().lexeme
-                    else -> {
-                        error("Expected input/output name")
-                        ""
-                    }
+                    // Was: { error(...); "" } -- the trailing "" was an unreachable placeholder.
+                    else -> error("Expected input/output name")
                 }
 
                 val formatSpec = parseFormatSpec()
@@ -548,10 +561,9 @@ class Parser(
             match(TokenType.ODATA) -> FormatType.ODATA
             match(TokenType.OSCH) -> FormatType.OSCH
             match(TokenType.TSCH) -> FormatType.TSCH
-            else -> {
-                error("Expected format type (auto, xml, json, csv, yaml, odata, osch, tsch, xsd, jsch, avro, proto)")
-                FormatType.AUTO
-            }
+            // Was: { error(...); FormatType.AUTO } -- AUTO was an unreachable placeholder, not a
+            // fallback: error() throws, so no format was ever defaulted here.
+            else -> error("Expected format type (auto, xml, json, csv, yaml, odata, osch, tsch, xsd, jsch, avro, proto)")
         }
 
         // Optional dialect: %usdl 1.0
@@ -603,7 +615,9 @@ class Parser(
                     else -> error("Expected option value")
                 }
                 
-                options[key] = value!!
+                // Was `value!!`: the assertion became redundant once the when above gained a
+                // Nothing-typed else branch, which makes `value` non-null on every path here.
+                options[key] = value
             } while (match(TokenType.COMMA))
         }
         
@@ -645,7 +659,9 @@ class Parser(
                         current = checkpoint
                         return parsePipe()
                     }
-                } while (match(TokenType.COMMA))
+                // F30: a comma directly before the closer is a trailing separator, not a
+                // missing element -- stop rather than demand another lambda.
+                } while (match(TokenType.COMMA) && !check(TokenType.RPAREN))
             }
 
             if (match(TokenType.RPAREN) && match(TokenType.ARROW)) {
@@ -858,15 +874,54 @@ class Parser(
         }
     }
     
+    /**
+     * B56: a property name may be a reserved word.
+     *
+     * The object-literal parser has always allowed this — `{ template: v, match: v, input: v }`
+     * emits those keys — but the path steps did not, so a document could be *written* with an
+     * `input` element and then not *read* back: `{ input: 1 }` worked while `$input.input` was
+     * `Expected property name`. 23 words were affected, among them `input`, `output`, `map`,
+     * `filter`, `json`, `xml` and `as` — ordinary element names in documents UTL-X does not
+     * define, which is the whole point of a format-agnostic language.
+     *
+     * Accepting them here is unambiguous: after `.` or `?.` the grammar expects exactly one
+     * thing, and the other continuations (`*`, `@`, `^`) are distinct tokens matched before this
+     * is reached. It is also strictly additive — every program that parsed before parses the
+     * same way; only previously-rejected ones become valid. JavaScript made the same change in
+     * ES5.
+     *
+     * Scope is deliberately the same set the object literal accepts, [Token.isKeyword]. The
+     * literals `true`, `false` and `null` are rejected in *both* positions, so they stay
+     * rejected: there is no asymmetry to fix there, and widening to them would be a separate
+     * decision.
+     */
+    private fun consumePropertyName(message: String): String =
+        if (peek().isKeyword()) advance().lexeme
+        else consume(TokenType.IDENTIFIER, message).lexeme
+
     private fun parsePostfix(): Expression {
         var expr = parsePrimary()
-        
+
         while (true) {
             expr = when {
                 match(TokenType.QUESTION_DOT) -> {
                     // Safe navigation: obj?.property
-                    val property = consume(TokenType.IDENTIFIER, "Expected property name after '?.'").lexeme
+                    val property = consumePropertyName("Expected property name after '?.'")
                     Expression.SafeNavigation(expr, property, Location.from(previous()))
+                }
+                // B49: `..` lexes to its own token and has never had a parser branch, so a
+                // recursive-descent path failed as a bare "Expected expression" — a missing
+                // feature wearing the costume of a syntax error, at a column that explains
+                // nothing. The token is kept and answered here instead: if we are going to say
+                // no, say what to do instead.
+                check(TokenType.DOTDOT) -> {
+                    error(
+                        "Recursive descent ('..') is not supported in UTL-X. " +
+                        "To reach a value at a known depth, name the steps: " +
+                        "\$input.order.lines.line.sku — a step over repeated elements already " +
+                        "projects across them. To build nested data from flat records linked " +
+                        "by a key (SAP IDoc segments, EDI, CSV exports), use nestBy()."
+                    )
                 }
                 match(TokenType.DOT) -> {
                     val isAttribute = match(TokenType.AT)
@@ -875,16 +930,23 @@ class Parser(
                     val property = if (match(TokenType.STAR)) {
                         "*"
                     } else {
-                        consume(TokenType.IDENTIFIER, "Expected property name").lexeme
+                        consumePropertyName("Expected property name")
                     }
                     Expression.MemberAccess(expr, property, isAttribute, isMetadata, Location.from(previous()))
                 }
                 // F02: [ on same line = index access; [ on new line = stop (array literal)
                 check(TokenType.LBRACKET) && !hasNewlineBefore() -> {
                     advance() // consume [
-                    val index = parseExpression()
-                    consume(TokenType.RBRACKET, "Expected ']'")
-                    Expression.IndexAccess(expr, index, Location.from(previous()))
+                    // B49: `items[*]` is the bracket spelling of `items.*`. Emit the same
+                    // node so both forms share one evaluation path (and B48's projection).
+                    if (match(TokenType.STAR)) {
+                        consume(TokenType.RBRACKET, "Expected ']'")
+                        Expression.MemberAccess(expr, "*", false, false, Location.from(previous()))
+                    } else {
+                        val index = parseExpression()
+                        consume(TokenType.RBRACKET, "Expected ']'")
+                        Expression.IndexAccess(expr, index, Location.from(previous()))
+                    }
                 }
                 match(TokenType.LPAREN) -> {
                     val args = parseArguments()
@@ -903,7 +965,16 @@ class Parser(
         
         return when {
             match(TokenType.NUMBER) -> {
-                Expression.NumberLiteral(previous().literal as Double, Location.from(previous()))
+                // B35: keep the exact value of the written form alongside the Double reading, so a
+                // literal that Double cannot hold (an int64 above 2^53, a decimal such as 100.10)
+                // can still be compared as written. ofOrNull returns null for exponent forms,
+                // which stay on the Double path.
+                val numberToken = previous()
+                Expression.NumberLiteral(
+                    numberToken.literal as Double,
+                    Location.from(numberToken),
+                    ExactNumber.ofOrNull(numberToken.lexeme)
+                )
             }
             match(TokenType.STRING) -> {
                 Expression.StringLiteral(previous().literal as String, Location.from(previous()))
@@ -1030,7 +1101,7 @@ class Parser(
                         val allExpressions: List<Expression> = letBindings + letExpr
                         return Expression.Block(allExpressions, Location.from(startToken))
                     }
-                    else -> throw error("Unexpected expression type from let/function: ${letExpr::class.simpleName}")
+                    else -> error("Unexpected expression type from let/function: ${letExpr::class.simpleName}")
                 }
 
                 // F02: Accept newline, semicolon, or comma as separator after let/function in blocks
@@ -1041,7 +1112,7 @@ class Parser(
                     // More content follows that's not another let/function
                     // Accept newline as implicit separator (F02), or explicit ; or ,
                     if (!hasNewlineBefore() && !match(TokenType.SEMICOLON) && !match(TokenType.COMMA)) {
-                        throw error("Expected newline, ';' or ',' after let binding or function definition in block expression")
+                        error("Expected newline, ';' or ',' after let binding or function definition in block expression")
                     } else {
                         // Consume optional explicit separator even if newline already separated
                         match(TokenType.COMMA) || match(TokenType.SEMICOLON)
@@ -1118,16 +1189,23 @@ class Parser(
 
                     // Check for attribute syntax (@key or "@key") or directive syntax (%key)
                     var isAttribute = match(TokenType.AT)
-                    var isDirective = false
                     var key: String
+                    // F29: only a plain, unprefixed identifier may use the `{ name }` shorthand.
+                    // Keywords, quoted names, @attributes and %directives all keep requiring a
+                    // colon -- see the shorthand branch below for why each is excluded.
+                    var keyIsPlainIdentifier = false
 
                     if (match(TokenType.PERCENT)) {
                         // USDL directive: %namespace, %types, %kind, etc.
-                        isDirective = true
+                        // A local `isDirective = true` was set here (and in the quoted-name branch
+                        // below) by the USDL work in 2c9cd917. Nothing ever read it, so it was
+                        // removed in 1.4.0; see the note in the quoted branch for what carries the
+                        // information instead.
                         val directiveName = consume(TokenType.IDENTIFIER, "Expected directive name after %").lexeme
                         key = "%" + directiveName
                     } else if (check(TokenType.IDENTIFIER)) {
                         key = advance().lexeme
+                        keyIsPlainIdentifier = true
                     } else if (check(TokenType.STRING)) {
                         // Handle quoted property names like "@id", "%namespace", or "name"
                         val token = advance()
@@ -1145,11 +1223,11 @@ class Parser(
                             isAttribute = true
                             key = key.substring(1)  // Remove @ prefix
                         }
-                        // Check if it's a directive (starts with %)
-                        if (key.startsWith("%")) {
-                            isDirective = true
-                            // Keep the % prefix for directives
-                        }
+                        // Was: `if (key.startsWith("%")) { isDirective = true }`. The flag went
+                        // unread, because a directive keeps its leading % in the key and consumers
+                        // test for that directly -- DirectiveValidator, JSONSchemaParser, EDMXParser
+                        // and AvroSchemaParser all filter on key.startsWith("%"). Nothing to strip
+                        // or flag here, which is why the branch is now empty of logic.
                     } else if (peek().isKeyword()) {
                         // Allow keywords as property names in object literals
                         // e.g., { template: value, match: value, input: value }
@@ -1163,15 +1241,40 @@ class Parser(
                         properties.add(Property(null, value, Location.from(previous()), isAttribute = false, isSpread = false, computedKey = computedKeyExpr))
                         continue
                     } else {
-                        throw error("Expected property name or spread operator")
+                        error("Expected property name or spread operator")
                     }
 
-                    consume(TokenType.COLON, "Expected ':' after property name")
-                    val value = parseExpression()
+                    // F29: shorthand property. `{ name }` means `{ name: name }`, and is desugared
+                    // here so everything downstream — interpreter, ASTCompiler, RuntimeOps — sees
+                    // the node the explicit form already produces. No engine change is involved.
+                    //
+                    // It applies only to a plain identifier that is immediately followed by the end
+                    // of the property position (',', '}' or a newline, matching F02's separators).
+                    // Deliberate exclusions:
+                    //   - keywords (B56 allows `{ input: v }` as a NAME): `{ input }` would mean
+                    //     `input: input`, and bare `input` still resolves to the whole document, so
+                    //     it would silently emit the entire input under the key "input".
+                    //   - `@attr` and `%directive`: `@id: id` reads as coincidence, and a directive's
+                    //     value is never a same-named variable.
+                    //   - quoted names: `{ "name" }` has no implied variable to read.
+                    // Anything else falls through and still requires its colon, which also keeps the
+                    // existing error message for a genuine mistake like `{ name 5 }`.
+                    val isShorthand = keyIsPlainIdentifier && !isAttribute && !check(TokenType.COLON) &&
+                        (check(TokenType.COMMA) || check(TokenType.RBRACE) || hasNewlineBefore())
+
+                    val value = if (isShorthand) {
+                        Expression.Identifier(key, Location.from(previous()))
+                    } else {
+                        consume(TokenType.COLON, "Expected ':' after property name")
+                        parseExpression()
+                    }
 
                     properties.add(Property(key, value, Location.from(previous()), isAttribute))
                 // F02: accept newline or comma between properties
-                } while (match(TokenType.COMMA) || (hasNewlineBefore() && !check(TokenType.RBRACE)))
+                // F30: the newline arm already stops at the closer; the comma arm now does too, so a
+                // trailing comma before '}' ends the object literal instead of demanding another entry.
+                } while ((match(TokenType.COMMA) && !check(TokenType.RBRACE)) ||
+                          (hasNewlineBefore() && !check(TokenType.RBRACE)))
             }
         }
 
@@ -1194,7 +1297,9 @@ class Parser(
                 } else {
                     elements.add(parseExpression())
                 }
-            } while (match(TokenType.COMMA))
+            // F30: a comma directly before the closer is a trailing separator, not a
+            // missing element -- stop rather than demand another array.
+            } while (match(TokenType.COMMA) && !check(TokenType.RBRACKET))
         }
 
         consume(TokenType.RBRACKET, "Expected ']' after array elements")
@@ -1266,7 +1371,9 @@ class Parser(
                 }
 
                 parameters.add(Parameter(paramName, paramType, Location.from(previous())))
-            } while (match(TokenType.COMMA))
+            // F30: a comma directly before the closer is a trailing separator, not a
+            // missing element -- stop rather than demand another function.
+            } while (match(TokenType.COMMA) && !check(TokenType.RPAREN))
         }
 
         consume(TokenType.RPAREN, "Expected ')' after parameters")
@@ -1372,7 +1479,10 @@ class Parser(
                 cases.add(MatchCase(pattern, guard, expression, Location.from(caseStartToken)))
 
             // F02: accept newline or comma between match cases
-            } while (match(TokenType.COMMA) || (hasNewlineBefore() && !check(TokenType.RBRACE)))
+            // F30: the newline arm already stops at the closer; the comma arm now does too, so a
+            // trailing comma before '}' ends the match cases instead of demanding another entry.
+            } while ((match(TokenType.COMMA) && !check(TokenType.RBRACE)) ||
+                      (hasNewlineBefore() && !check(TokenType.RBRACE)))
         }
 
         consume(TokenType.RBRACE, "Expected '}' after match cases")
@@ -1385,8 +1495,12 @@ class Parser(
 
         return when {
             match(TokenType.NUMBER) -> {
-                val value = previous().literal as Double
-                Pattern.Literal(value, Location.from(previous()))
+                val numberToken = previous()
+                // B35: same treatment as an expression literal. Without it, `match` against an
+                // int64 above 2^53 compared the Double reading of the arm, so the arm the author
+                // wrote never matched and a neighbouring arm could match instead.
+                val value: Any = ExactNumber.ofOrNull(numberToken.lexeme) ?: (numberToken.literal as Double)
+                Pattern.Literal(value, Location.from(numberToken))
             }
             match(TokenType.STRING) -> {
                 val value = previous().literal as String
@@ -1518,7 +1632,9 @@ class Parser(
         if (!check(TokenType.RPAREN)) {
             do {
                 args.add(parseArgument())
-            } while (match(TokenType.COMMA))
+            // F30: a comma directly before the closer is a trailing separator, not a
+            // missing element -- stop rather than demand another call.
+            } while (match(TokenType.COMMA) && !check(TokenType.RPAREN))
         }
         
         return args
@@ -1550,7 +1666,9 @@ class Parser(
                         current = checkpoint
                         return parseExpression()
                     }
-                } while (match(TokenType.COMMA))
+                // F30: a comma directly before the closer is a trailing separator, not a
+                // missing element -- stop rather than demand another lambda.
+                } while (match(TokenType.COMMA) && !check(TokenType.RPAREN))
             }
             
             if (match(TokenType.RPAREN) && match(TokenType.ARROW)) {

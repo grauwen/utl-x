@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.glomidco.utlx"
-version = "1.3.1"
+// version: inherited from the root build (see `subprojects` there) — one source of truth
 
 dependencies {
     // Internal dependencies
@@ -75,6 +75,46 @@ tasks.jar {
     dependsOn(configurations.runtimeClasspath)
 }
 
+// CB08: the banner used to restate the version as a Kotlin constant and drifted three releases
+// behind — a field report arrived describing "v1.4.0" printed by a cli-1.4.3.jar, which cost a
+// round of diagnosis before the real bug could be isolated. Main.kt now reads
+// Implementation-Version from the manifest above.
+//
+// No unit test can protect that. In a test run there is no jar, so `implementationVersion` is null
+// and only the "dev" fallback is reachable; a test would pin the fallback, not the behaviour. The
+// one thing that catches someone re-hardcoding the constant is running the artefact and reading
+// what it says, so that is what this does. It is wired to `jar`, because a check nobody runs is
+// theatre.
+val verifyVersionBanner by tasks.registering {
+    dependsOn(tasks.jar)
+    description = "Assert the built jar's banner reports project.version (CB08)."
+    group = "verification"
+
+    val jarFile = tasks.jar.flatMap { it.archiveFile }
+    val expected = project.version.toString()
+    inputs.file(jarFile)
+    outputs.upToDateWhen { false }
+
+    doLast {
+        val javaExe = "${System.getProperty("java.home")}/bin/java"
+        val out = providers.exec {
+            commandLine(javaExe, "-jar", jarFile.get().asFile.absolutePath, "version")
+        }.standardOutput.asText.get().trim()
+
+        if (!out.contains(expected)) {
+            throw GradleException(
+                "CB08: the jar's banner does not report ${expected}.\n" +
+                "  expected the output to contain: ${expected}\n" +
+                "  actual first line:              ${out.lineSequence().firstOrNull()}\n" +
+                "The version must come from the manifest, not a literal in Main.kt."
+            )
+        }
+        logger.lifecycle("  CB08 ok — banner reports ${expected}")
+    }
+}
+
+tasks.jar { finalizedBy(verifyVersionBanner) }
+
 // GraalVM Native Image configuration
 graalvmNative {
     binaries {
@@ -91,7 +131,7 @@ graalvmNative {
                 "-H:+AddAllCharsets",
                 "--enable-url-protocols=http,https",
                 "--allow-incomplete-classpath",
-                "-march=compatibility",
+                "-march=native",
                 "-R:MaxHeapSize=256m"
             )
             
@@ -137,10 +177,17 @@ tasks.register("createScripts") {
         File(scriptsDir, "utlx").writeText("""
             #!/bin/bash
             SCRIPT_DIR="${'$'}( cd "${'$'}( dirname "${'$'}{BASH_SOURCE[0]}" )" && pwd )"
-            JAR="${'$'}SCRIPT_DIR/../build/libs/cli-${project.version}.jar"
-            
-            if [ ! -f "${'$'}JAR" ]; then
-                echo "Error: JAR not found at ${'$'}JAR"
+            LIB_DIR="${'$'}SCRIPT_DIR/../build/libs"
+
+            # CB14: resolve the most recently built cli-*.jar rather than naming a version. The
+            # version used to be interpolated here at generation time, so the committed script
+            # pinned whichever release was current when `createScripts` last ran - and after a
+            # bump it silently kept launching the PREVIOUS jar, which is still sitting in
+            # build/libs. Generated output must not carry a version; the manifest has it.
+            JAR="${'$'}(ls -t "${'$'}LIB_DIR"/cli-*.jar 2>/dev/null | head -n 1)"
+
+            if [ -z "${'$'}JAR" ]; then
+                echo "Error: no cli JAR found in ${'$'}LIB_DIR"
                 echo "Run './gradlew :modules:cli:jar' first"
                 exit 1
             fi
@@ -154,10 +201,16 @@ tasks.register("createScripts") {
         File(scriptsDir, "utlx.bat").writeText("""
             @echo off
             set SCRIPT_DIR=%~dp0
-            set JAR=%SCRIPT_DIR%..\build\libs\cli-${project.version}.jar
-            
-            if not exist "%JAR%" (
-                echo Error: JAR not found at %JAR%
+            set LIB_DIR=%SCRIPT_DIR%..\build\libs
+
+            REM CB14: newest jar, not a pinned version - see the shell script above.
+            set "JAR="
+            for /f "delims=" %%F in ('dir /b /o-d "%LIB_DIR%\cli-*.jar" 2^^>nul') do (
+                if not defined JAR set "JAR=%LIB_DIR%\%%F"
+            )
+
+            if not defined JAR (
+                echo Error: no cli JAR found in %LIB_DIR%
                 echo Run 'gradlew :modules:cli:jar' first
                 exit /b 1
             )

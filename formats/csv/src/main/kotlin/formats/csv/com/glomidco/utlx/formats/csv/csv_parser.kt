@@ -1,6 +1,8 @@
 package com.glomidco.utlx.formats.csv
 
 import com.glomidco.utlx.core.udm.UDM
+import com.glomidco.utlx.core.format.ParseOptions
+import com.glomidco.utlx.core.format.ExactNumber
 import java.io.InputStreamReader
 import java.io.Reader
 import java.io.StringReader
@@ -31,7 +33,12 @@ import java.nio.charset.Charset
  */
 class CSVParser(
     private val source: Reader,
-    private val dialect: CSVDialect = CSVDialect.DEFAULT
+    private val dialect: CSVDialect = CSVDialect.DEFAULT,
+    // §4.1: CSV is a flat record format — none of the profile's knobs apply (no nesting depth, no
+    // object keys, no DOCTYPE/entities). Accepted for *uniform* profile threading across readers so the
+    // engine dispatch has no CSV special-case; intentionally inert. Grammar is governed by `dialect`,
+    // resource limits by the always-on bounds (both orthogonal to the leniency profile). See F23.
+    private val options: ParseOptions = ParseOptions.standard()
 ) {
     private var current = 0
     private var line = 1
@@ -46,31 +53,35 @@ class CSVParser(
         }
     }
     
-    constructor(csv: String, dialect: CSVDialect = CSVDialect.DEFAULT) :
-        this(StringReader(csv), dialect)
+    constructor(csv: String, dialect: CSVDialect = CSVDialect.DEFAULT, options: ParseOptions = ParseOptions.standard()) :
+        this(StringReader(csv), dialect, options)
 
     /**
      * B20: Construct from raw bytes with explicit or detected charset.
      * CSV has no self-describing encoding — charset must come from Content-Type or caller hint.
      * Defaults to UTF-8 if no charset provided.
      */
-    constructor(bytes: ByteArray, charset: Charset? = null, dialect: CSVDialect = CSVDialect.DEFAULT) :
-        this(InputStreamReader(java.io.ByteArrayInputStream(bytes), charset ?: Charsets.UTF_8), dialect)
+    constructor(bytes: ByteArray, charset: Charset? = null, dialect: CSVDialect = CSVDialect.DEFAULT, options: ParseOptions = ParseOptions.standard()) :
+        this(InputStreamReader(java.io.ByteArrayInputStream(bytes), charset ?: Charsets.UTF_8), dialect, options)
     
     /**
-     * Parse CSV to UDM
+     * B66: the rows as **cells**, with quoting, escaped quotes and embedded delimiters already
+     * resolved — the same list [parse] shapes into UDM, exposed for callers that want the grid
+     * rather than the model.
+     *
+     * Added for `prettyPrintCSV`, which aligns a CSV string into columns and was splitting on the
+     * delimiter itself, with no notion of quoting: a comma inside a quoted value became a column
+     * break and the quotes survived into the output. The fix is to share this one reader rather
+     * than grow a second, weaker one — the same reason `ScalarCanonical` and
+     * `looksLikeValidationResult` each have a single definition.
      */
-    fun parse(hasHeaders: Boolean = true): UDM {
+    fun parseRows(): List<List<String>> {
         val rows = mutableListOf<List<String>>()
-        
-        // Parse all rows
         while (!isAtEnd()) {
             val row = parseRow()
             if (row.isNotEmpty()) {
                 rows.add(row)
             }
-            
-            // Skip to next line
             while (!isAtEnd() && (peek() == '\n' || peek() == '\r')) {
                 if (advance() == '\n') {
                     line++
@@ -78,7 +89,15 @@ class CSVParser(
                 }
             }
         }
-        
+        return rows
+    }
+
+    /**
+     * Parse CSV to UDM
+     */
+    fun parse(hasHeaders: Boolean = true): UDM {
+        val rows = parseRows()
+
         if (rows.isEmpty()) {
             return UDM.Array.empty()
         }
@@ -152,19 +171,21 @@ class CSVParser(
         val sb = StringBuilder()
         
         advance() // opening quote
-        
+        var closed = false
+
         while (!isAtEnd()) {
             val c = peek()
-            
+
             if (c == dialect.quote) {
                 advance() // consume quote
-                
+
                 // Check for escaped quote (two quotes in a row)
                 if (peek() == dialect.quote) {
                     sb.append(dialect.quote)
                     advance()
                 } else {
                     // End of quoted field
+                    closed = true
                     break
                 }
             } else {
@@ -175,7 +196,13 @@ class CSVParser(
                 }
             }
         }
-        
+
+        // B30: an unterminated quoted field (EOF before the closing quote) is malformed CSV — reject
+        // it rather than silently returning the partial field (which would swallow following lines).
+        if (!closed) {
+            throw CSVParseException("Unterminated quoted field", line, column)
+        }
+
         return sb.toString()
     }
     
@@ -193,9 +220,15 @@ class CSVParser(
             return UDM.Scalar.nullValue()
         }
         
-        // Try number
-        trimmed.toDoubleOrNull()?.let {
-            return UDM.Scalar.number(it)
+        // Try number — B35: exact representation (CSV previously routed every numeric value
+        // through Double, so it corrupted int64 that JSON preserved). Same accept/reject as before.
+        // B39: infer from free text, so a leading-zero identifier stays a string.
+        // F31: …and under preserveNumericLexeme so does a shape the numeric model cannot spell
+        // back — negative zero, exponent notation — by falling through to the string return below.
+        if (!(options.preserveNumericLexeme && ExactNumber.isLexicallyLossy(trimmed))) {
+            ExactNumber.inferredOrNull(trimmed)?.let {
+                return UDM.Scalar.number(it)
+            }
         }
         
         // Default to string
@@ -286,8 +319,9 @@ object CSV {
     /**
      * Parse CSV string to UDM (with headers by default)
      */
-    fun parse(csv: String, hasHeaders: Boolean = true, dialect: CSVDialect = CSVDialect.DEFAULT): UDM {
-        return CSVParser(csv, dialect).parse(hasHeaders)
+    fun parse(csv: String, hasHeaders: Boolean = true, dialect: CSVDialect = CSVDialect.DEFAULT,
+              options: ParseOptions = ParseOptions.standard()): UDM {
+        return CSVParser(csv, dialect, options).parse(hasHeaders)
     }
     
     /**

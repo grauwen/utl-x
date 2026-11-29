@@ -1,6 +1,7 @@
 package com.glomidco.utlx.formats.xml
 
 import com.glomidco.utlx.core.udm.UDM
+import com.glomidco.utlx.core.format.ParseOptions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.assertThrows
@@ -28,7 +29,44 @@ class XMLParserTest {
         assertEquals("root", result.name)
         assertEquals("Hello", result.get("_text")?.asScalar()?.asString())
     }
-    
+
+    @Test
+    fun `B32 deeply nested XML is rejected cleanly, not a stack overflow`() {
+        // Well past MAX_NESTING_DEPTH — must throw a clean parse error, never StackOverflowError.
+        val d = 5000
+        val xml = "<a>".repeat(d) + "x" + "</a>".repeat(d)
+        assertThrows<XMLParseException> { XML.parse(xml) }
+    }
+
+    @Test
+    fun `B32 regression - moderately nested XML still parses`() {
+        val d = 100
+        XML.parse("<a>".repeat(d) + "x" + "</a>".repeat(d))  // 100 < standard 256 — must not throw
+    }
+
+    @Test
+    fun `B29 strict rejects a DOCTYPE, standard-lenient skip it`() {
+        val doc = "<!DOCTYPE r><r>x</r>"
+        assertThrows<XMLParseException> { XML.parse(doc, options = ParseOptions.strict()) }
+        XML.parse(doc, options = ParseOptions.standard())   // skipped — must not throw
+        XML.parse(doc, options = ParseOptions.lenient())    // skipped — must not throw
+    }
+
+    @Test
+    fun `B29 undefined entity rejected under standard-strict, literal under lenient`() {
+        val doc = "<r>&foo;</r>"
+        assertThrows<XMLParseException> { XML.parse(doc, options = ParseOptions.strict()) }
+        assertThrows<XMLParseException> { XML.parse(doc, options = ParseOptions.standard()) }
+        XML.parse(doc, options = ParseOptions.lenient())    // kept as literal — must not throw
+    }
+
+    @Test
+    fun `per-profile depth - XML strict rejects what lenient accepts`() {
+        val xml = "<a>".repeat(100) + "x" + "</a>".repeat(100)
+        assertThrows<XMLParseException> { XML.parse(xml, options = ParseOptions.strict()) }  // 100 > strict 64
+        XML.parse(xml, options = ParseOptions.lenient())                                     // 100 < lenient 256
+    }
+
     @Test
     fun `parse element with attributes`() {
         val xml = """<Order id="123" date="2025-10-01">Content</Order>"""

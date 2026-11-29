@@ -112,46 +112,6 @@ object ConversionFunctions {
         return result
     }
     
-    @UTLXFunction(
-        description = "Parse integer from string",
-        minArgs = 2,
-        maxArgs = 2,
-        category = "Type",
-        parameters = [
-            "value: Value value"
-        ],
-        returns = "Result of the operation",
-        example = "parseInt(\"42\") => 42",
-        additionalExamples = [
-            "parseInt(\"42.7\") => 42  (truncates)",
-            "parseInt(\"not a number\") => null"
-        ],
-        tags = ["type"],
-        since = "1.0"
-    )
-    /**
-     * Parse integer from string
-     * 
-     * Usage: parseInt("42") => 42
-     * Usage: parseInt("42.7") => 42  (truncates)
-     * Usage: parseInt("not a number") => null
-     */
-    fun parseInt(args: List<UDM>): UDM {
-        if (args.size !in 1..2) {
-            throw IllegalArgumentException("parseInt expects 1-2 arguments, got ${args.size}")
-        }
-        
-        val numberResult = parseNumber(listOf(args[0]))
-        
-        return when (numberResult) {
-            is UDM.Scalar -> when (val v = numberResult.value) {
-                is Number -> UDM.Scalar(v.toInt().toDouble())
-                null -> if (args.size == 2) args[1] else UDM.Scalar(null)
-                else -> if (args.size == 2) args[1] else UDM.Scalar(null)
-            }
-            else -> if (args.size == 2) args[1] else UDM.Scalar(null)
-        }
-    }
     
     @UTLXFunction(
         description = "Parse float/decimal from string (alias for parseNumber)",
@@ -231,13 +191,12 @@ object ConversionFunctions {
                 null -> ""
                 is String -> v
                 is Number -> {
-                    // Format numbers nicely (no unnecessary decimals)
-                    val d = v.toDouble()
-                    if (d == d.toLong().toDouble()) {
-                        d.toLong().toString()
-                    } else {
-                        d.toString()
-                    }
+                    // B51: render through the one shared path. This used to narrow via
+                    // `v.toDouble()` and then test `d == d.toLong().toDouble()`, which lost a
+                    // BigDecimal's scale (10.50 -> "10.5", 25.00 -> "25") and saturated for
+                    // large doubles (the pre-B37 integral test). B35 made the serialiser exact
+                    // and did not reach here, so two paths disagreed about the same value.
+                    com.glomidco.utlx.core.format.ExactNumber.renderScalarText(v)
                 }
                 is Boolean -> v.toString()
                 else -> v.toString()
@@ -372,78 +331,6 @@ object ConversionFunctions {
     
     // ==================== DATE CONVERSIONS ====================
     
-    @UTLXFunction(
-        description = "Parse date from string with optional format",
-        minArgs = 3,
-        maxArgs = 3,
-        category = "Type",
-        parameters = [
-            "array: Input array to process",
-        "format: Format value"
-        ],
-        returns = "Result of the operation",
-        example = "parseDate(\"2025-10-15\") => Date",
-        additionalExamples = [
-            "parseDate(\"10/15/2025\", \"MM/dd/yyyy\") => Date",
-            "parseDate(\"2025-10-15T14:30:00Z\") => DateTime",
-            "parseDate(\"invalid\") => null"
-        ],
-        tags = ["type"],
-        since = "1.0"
-    )
-    /**
-     * Parse date from string with optional format
-     * 
-     * Usage: parseDate("2025-10-15") => Date
-     * Usage: parseDate("10/15/2025", "MM/dd/yyyy") => Date
-     * Usage: parseDate("2025-10-15T14:30:00Z") => DateTime
-     * Usage: parseDate("invalid") => null
-     */
-    fun parseDate(args: List<UDM>): UDM {
-        if (args.size !in 1..3) {
-            throw IllegalArgumentException("parseDate expects 1-3 arguments, got ${args.size}")
-        }
-        
-        val value = args[0]
-        if (value !is UDM.Scalar || value.value !is String) {
-            return if (args.size == 3) args[2] else UDM.Scalar(null)
-        }
-        
-        val dateStr = value.value as String
-        
-        // If format provided, use it
-        if (args.size >= 2) {
-            val format = args[1]
-            if (format !is UDM.Scalar || format.value !is String) {
-                throw IllegalArgumentException("parseDate format must be a string")
-            }
-            
-            return try {
-                val formatter = DateTimeFormatter.ofPattern(format.value as String)
-                val date = LocalDate.parse(dateStr, formatter)
-                // Convert to UDM - you may need to adjust based on your UDM date representation
-                UDM.Scalar(date.toString())
-            } catch (e: DateTimeParseException) {
-                if (args.size == 3) args[2] else UDM.Scalar(null)
-            }
-        }
-        
-        // Try common ISO formats
-        return try {
-            // Try ISO instant format (with time)
-            val instant = try {
-                Instant.parse(dateStr)
-            } catch (e: DateTimeParseException) {
-                // Try local date format
-                val localDate = LocalDate.parse(dateStr)
-                localDate.atStartOfDay().atZone(java.time.ZoneId.systemDefault()).toInstant()
-            }
-            
-            UDM.Scalar(instant.toString())
-        } catch (e: DateTimeParseException) {
-            if (args.size == 3) args[2] else UDM.Scalar(null)
-        }
-    }
     
     // ==================== ARRAY/OBJECT CONVERSIONS ====================
     

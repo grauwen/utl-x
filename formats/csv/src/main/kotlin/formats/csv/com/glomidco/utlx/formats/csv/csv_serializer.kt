@@ -1,6 +1,7 @@
 package com.glomidco.utlx.formats.csv
 
 import com.glomidco.utlx.core.udm.UDM
+import com.glomidco.utlx.core.format.ExactNumber
 import com.glomidco.utlx.core.interpreter.RuntimeValue
 import java.io.Writer
 import java.io.StringWriter
@@ -308,7 +309,7 @@ class CSVSerializer(
                 when (val v = udm.value) {
                     null -> ""
                     is Boolean -> v.toString()
-                    is Number -> formatNumber(v.toDouble())
+                    is Number -> formatNumber(v)
                     else -> v.toString()
                 }
             }
@@ -321,23 +322,28 @@ class CSVSerializer(
      * Format a number according to the configured regional format
      * Uses Java's DecimalFormat with locale-specific symbols (same approach as stdlib)
      */
-    private fun formatNumber(value: Double): String {
+    private fun formatNumber(value: Number): String {
         if (regionalFormat == RegionalFormat.NONE) {
-            // No regional formatting - standard output
-            return if (value % 1.0 == 0.0) {
-                value.toLong().toString()
-            } else {
-                value.toString()
-            }
+            // B35: exact types render as written; the Double path below is unchanged.
+            ExactNumber.renderExactOrNull(value)?.let { return it }
+            // No regional formatting - standard output.
+            // B37: integrality is a Long round-trip, not `% 1.0 == 0.0` — see ExactNumber.
+            val d = value.toDouble()
+            return ExactNumber.integralLongOrNull(d)?.toString() ?: d.toString()
         }
+
+        // Regional formatting is DecimalFormat-based and so inherently Double-based: it rounds to a
+        // fixed number of decimals by design, which is a presentation choice rather than a loss of
+        // the parsed value.
+        val d = value.toDouble()
 
         // Apply regional formatting using Java's DecimalFormat (same as stdlib)
         return when (regionalFormat) {
-            RegionalFormat.USA -> formatUSNumber(value, decimals, useThousands)
-            RegionalFormat.EUROPEAN -> formatEUNumber(value, decimals, useThousands)
-            RegionalFormat.FRENCH -> formatFrenchNumber(value, decimals, useThousands)
-            RegionalFormat.SWISS -> formatSwissNumber(value, decimals, useThousands)
-            RegionalFormat.NONE -> value.toString()
+            RegionalFormat.USA -> formatUSNumber(d, decimals, useThousands)
+            RegionalFormat.EUROPEAN -> formatEUNumber(d, decimals, useThousands)
+            RegionalFormat.FRENCH -> formatFrenchNumber(d, decimals, useThousands)
+            RegionalFormat.SWISS -> formatSwissNumber(d, decimals, useThousands)
+            RegionalFormat.NONE -> d.toString()
         }
     }
 
@@ -381,10 +387,14 @@ class CSVSerializer(
             "#$decimalFormat"
         }
 
-        // Use German locale which has period as thousands separator and comma as decimal
-        val symbols = java.text.DecimalFormatSymbols.getInstance(java.util.Locale.GERMANY)
-        val formatter = java.text.DecimalFormat(pattern, symbols)
-        return formatter.format(value)
+        // Locale-independent (like formatSwissNumber): format with the always-available US locale,
+        // then swap separators -> period thousands, comma decimal. Avoids depending on Locale.GERMANY,
+        // which is absent in the GraalVM native image (would silently fall back to US). See B33.
+        val formatter = java.text.DecimalFormat(pattern, java.text.DecimalFormatSymbols.getInstance(java.util.Locale.US))
+        val usFormatted = formatter.format(value) // e.g. "1,234.56"
+        return buildString(usFormatted.length) {
+            for (c in usFormatted) append(when (c) { ',' -> '.'; '.' -> ','; else -> c })
+        }
     }
 
     /**
@@ -429,10 +439,15 @@ class CSVSerializer(
             "#$decimalFormat"
         }
 
-        // Use French locale which has space as thousands separator and comma as decimal
-        val symbols = java.text.DecimalFormatSymbols.getInstance(java.util.Locale.FRANCE)
-        val formatter = java.text.DecimalFormat(pattern, symbols)
-        return formatter.format(value)
+        // Locale-independent (like formatSwissNumber): format with the always-available US locale,
+        // then swap separators -> U+202F narrow-no-break-space thousands, comma decimal. Avoids
+        // depending on Locale.FRANCE (absent in the native image). U+202F exactly reproduces the old
+        // Locale.FRANCE output on both JVM and native, matching the conformance fixtures. See B33.
+        val formatter = java.text.DecimalFormat(pattern, java.text.DecimalFormatSymbols.getInstance(java.util.Locale.US))
+        val usFormatted = formatter.format(value) // e.g. "1,234.56"
+        return buildString(usFormatted.length) {
+            for (c in usFormatted) append(when (c) { ',' -> '\u202F'; '.' -> ','; else -> c })
+        }
     }
 
     private fun extractRuntimeValue(value: RuntimeValue?): String {

@@ -2,8 +2,15 @@
 package com.glomidco.utlx.formats.yaml
 
 import com.glomidco.utlx.core.udm.*
+import com.glomidco.utlx.core.format.ParseOptions as CoreParseOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.LoaderOptions
+import org.yaml.snakeyaml.constructor.AbstractConstruct
+import org.yaml.snakeyaml.constructor.Constructor
+import org.yaml.snakeyaml.nodes.Node
+import org.yaml.snakeyaml.nodes.ScalarNode
+import org.yaml.snakeyaml.nodes.Tag
+import com.glomidco.utlx.core.format.ExactNumber
 import java.io.InputStream
 import java.io.Reader
 import java.io.StringReader
@@ -36,8 +43,58 @@ class YAMLParser {
     private fun createYaml(options: ParseOptions): Yaml {
         val loaderOptions = LoaderOptions().apply {
             isAllowDuplicateKeys = options.allowDuplicateKeys
+            nestingDepthLimit = options.maxDepth   // §4.1: raise SnakeYAML's default (50) to the profile depth
         }
-        return Yaml(loaderOptions)
+        return Yaml(ExactFloatConstructor(loaderOptions, options.preserveNumericLexeme))
+    }
+
+    /**
+     * B35: construct plain decimal scalars as `BigDecimal`.
+     *
+     * SnakeYAML already returns `Long`/`BigInteger` for integers, which is why YAML preserved int64
+     * when CSV and XML did not. Its float construct returns `Double`, so `100.10` arrived as
+     * `100.1` and YAML was left the one data format still losing decimals.
+     *
+     * Only the plain decimal form is taken over. Everything else SnakeYAML calls a float —
+     * exponent notation, `.inf`, `-.inf`, `.nan`, underscore grouping, YAML 1.1 sexagesimals —
+     * falls through to its own construct, which is well tested and which this fix has no reason to
+     * reimplement.
+     */
+    private class ExactFloatConstructor(
+        loaderOptions: LoaderOptions,
+        preserveNumericLexeme: Boolean = false,
+    ) : Constructor(loaderOptions) {
+        init {
+            val floatDelegate = yamlConstructors[Tag.FLOAT]!!
+            yamlConstructors[Tag.FLOAT] = object : AbstractConstruct() {
+                override fun construct(node: Node): Any? {
+                    val raw = (node as? ScalarNode)?.value
+                    if (raw != null) {
+                        // B40: a zero-padded decimal is an identifier, not a number.
+                        if (ExactNumber.isZeroPadded(raw)) return raw
+                        // F31: negative zero and exponent notation keep their text when asked.
+                        if (preserveNumericLexeme && ExactNumber.isLexicallyLossy(raw)) return raw
+                        ExactNumber.plainDecimalOrNull(raw)?.let { return it }
+                    }
+                    return floatDelegate.construct(node)
+                }
+            }
+
+            // B40: YAML 1.1 reads a bare leading-zero integer as **octal**, so `0100031012`
+            // became 16790026 — not a truncation but an unrelated number, and silently. Taking
+            // that one shape back is enough; `0x1F`, `0o17`, `1_000` and YAML 1.1 sexagesimals are
+            // deliberate spellings and keep going to SnakeYAML.
+            val intDelegate = yamlConstructors[Tag.INT]!!
+            yamlConstructors[Tag.INT] = object : AbstractConstruct() {
+                override fun construct(node: Node): Any? {
+                    val raw = (node as? ScalarNode)?.value
+                    if (raw != null && ExactNumber.isZeroPadded(raw)) return raw
+                    // F31: `-0` is an INT to SnakeYAML, and Long cannot hold a negative zero.
+                    if (raw != null && preserveNumericLexeme && ExactNumber.isLexicallyLossy(raw)) return raw
+                    return intDelegate.construct(node)
+                }
+            }
+        }
     }
     
     /**
@@ -47,8 +104,20 @@ class YAMLParser {
         val multiDocument: Boolean = false,
         val preserveOrder: Boolean = true,
         val parseTimestamps: Boolean = true,
-        val allowDuplicateKeys: Boolean = false
-    )
+        val allowDuplicateKeys: Boolean = false,
+        val maxDepth: Int = 256,  // §4.1: mapped to SnakeYAML nestingDepthLimit (raises its default 50)
+        val preserveNumericLexeme: Boolean = false   // F31: lexical fidelity, orthogonal to the profile ladder
+    ) {
+        companion object {
+            /** Map the shared parser profile onto YAML reader options (the policy fields it governs:
+             *  duplicate-key policy B31, nesting depth). YAML's own I/O options keep their defaults. */
+            fun fromProfile(p: CoreParseOptions) = ParseOptions(
+                allowDuplicateKeys = p.allowDuplicateKeys,
+                maxDepth = p.maxDepth,
+                preserveNumericLexeme = p.preserveNumericLexeme,
+            )
+        }
+    }
     
     /**
      * Parse YAML from a string

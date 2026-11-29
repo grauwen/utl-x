@@ -2,6 +2,8 @@ package com.glomidco.utlx.formats.xml
 
 import com.glomidco.utlx.core.udm.UDM
 import com.glomidco.utlx.core.interpreter.RuntimeValue
+import com.glomidco.utlx.core.format.ParseOptions
+import com.glomidco.utlx.core.format.ExactNumber
 import java.io.Writer
 import java.io.StringWriter
 
@@ -128,7 +130,7 @@ class XMLSerializer(
                     writer.write("<$elementName/>")
                 } else {
                     writer.write("<$elementName>")
-                    writeEscaped(writer, formatScalarValue(udm.value))
+                    writeEscapedText(writer, formatScalarValue(udm.value))
                     writer.write("</$elementName>")
                 }
                 if (prettyPrint) writer.write("\n")
@@ -203,7 +205,7 @@ class XMLSerializer(
                         writer.write(">")
                         val textValue = properties["_text"]!!
                         when (textValue) {
-                            is UDM.Scalar -> writeEscaped(writer, formatScalarValue(textValue.value))
+                            is UDM.Scalar -> writeEscapedText(writer, formatScalarValue(textValue.value))
                             else -> serializeUDM(textValue, writer, depth + 1, "value")
                         }
                         writer.write("</$name>")
@@ -220,7 +222,7 @@ class XMLSerializer(
                             val textValue = properties["_text"]!!
                             if (textValue is UDM.Scalar) {
                                 writeIndent(writer, depth + 1)
-                                writeEscaped(writer, formatScalarValue(textValue.value))
+                                writeEscapedText(writer, formatScalarValue(textValue.value))
                                 if (prettyPrint) writer.write("\n")
                             }
                         }
@@ -292,7 +294,7 @@ class XMLSerializer(
             is RuntimeValue.StringValue -> {
                 writeIndent(writer, depth)
                 writer.write("<$elementName>")
-                writeEscaped(writer, value.value)
+                writeEscapedText(writer, value.value)
                 writer.write("</$elementName>")
                 if (prettyPrint) writer.write("\n")
             }
@@ -300,7 +302,12 @@ class XMLSerializer(
             is RuntimeValue.NumberValue -> {
                 writeIndent(writer, depth)
                 writer.write("<$elementName>")
-                writer.write(if (value.value % 1.0 == 0.0) value.value.toLong().toString() else value.value.toString())
+                // Was a second, divergent renderer carrying the `% 1.0 == 0.0` predicate B37
+                // replaced — so a large double saturated to Long.MAX_VALUE here while the UDM path
+                // rendered it correctly, and non-finite values skipped the XSD form above. B37's
+                // note said the predicate was "now shared"; these overloads were missed. One
+                // renderer, as CSV already does.
+                writer.write(formatScalarValue(value.value))
                 writer.write("</$elementName>")
                 if (prettyPrint) writer.write("\n")
             }
@@ -357,16 +364,45 @@ class XMLSerializer(
         }
     }
     
+    /** Attribute values and anywhere the surrounding whitespace is not significant. */
     private fun writeEscaped(writer: Writer, text: String) {
-        for (c in text) {
-            when (c) {
-                '<' -> writer.write("&lt;")
-                '>' -> writer.write("&gt;")
-                '&' -> writer.write("&amp;")
-                '\'' -> writer.write("&apos;")
-                '"' -> writer.write("&quot;")
-                else -> writer.write(c.toString())
-            }
+        for (c in text) writeEscapedChar(writer, c)
+    }
+
+    private fun writeEscapedChar(writer: Writer, c: Char) {
+        when (c) {
+            '<' -> writer.write("&lt;")
+            '>' -> writer.write("&gt;")
+            '&' -> writer.write("&amp;")
+            '\'' -> writer.write("&apos;")
+            '"' -> writer.write("&quot;")
+            else -> writer.write(c.toString())
+        }
+    }
+
+    /**
+     * Element **text**, escaped so that re-reading the document gives the same value back.
+     *
+     * B43: as well as the markup characters, whitespace at the **start or end** of the run is
+     * written as a character reference. A parser trims literal whitespace there — this one included
+     * — so emitting it literally drops it silently on the next read: the value survives in memory
+     * but not through XML. [B41](../../../../../../../../docs/bugs-fixed) made the reading side keep
+     * escaped whitespace; this is the writing side of the same rule, and without both the round trip
+     * is lossy.
+     *
+     * Interior whitespace is left alone, because trimming only reaches the edges. Surrogate pairs
+     * are safe: a character reference is only ever emitted for whitespace, which is always BMP.
+     */
+    private fun writeEscapedText(writer: Writer, text: String) {
+        val lead = text.indexOfFirst { !it.isWhitespace() }
+        if (lead < 0) {
+            // All whitespace — every character is an edge, including the empty case (writes nothing).
+            for (c in text) writer.write("&#${c.code};")
+            return
+        }
+        val trail = text.indexOfLast { !it.isWhitespace() }
+        for ((i, c) in text.withIndex()) {
+            if (i < lead || i > trail) writer.write("&#${c.code};") else writeEscapedChar(writer, c)
         }
     }
 
@@ -379,16 +415,39 @@ class XMLSerializer(
         return when (value) {
             null -> ""
             is Number -> {
-                val d = value.toDouble()
-                if (d == d.toLong().toDouble()) {
-                    // It's an integer, format without decimal point
-                    d.toLong().toString()
-                } else {
-                    // It's a decimal, keep as is
-                    d.toString()
-                }
+                // B38 (XML half): XSD 1.0 §3.2.5 fixes the lexical space of `xs:double` — the
+                // special values are written INF, -INF and NaN (XSD 1.1 also allows +INF).
+                // `Infinity`, which is what Double.toString() produces, is NOT in that lexical
+                // space, so `<x>Infinity</x>` fails validation against an xs:double element. This
+                // half needs no policy decision, unlike the JSON half, which has no representation
+                // to be correct about and is still open.
+                xsdNonFiniteOrNull(value)
+                    // B35: exact types render as written. Narrowing every Number through toDouble()
+                    // just to test for integrality corrupted Long and BigDecimal on the way out.
+                    ?: ExactNumber.renderExactOrNull(value)
+                    ?: run {
+                        // B37: this predicate was already the correct one — a Long round-trip — and
+                        // is now shared, so the other serialisers cannot drift away from it again.
+                        val d = value.toDouble()
+                        ExactNumber.integralLongOrNull(d)?.toString() ?: d.toString()
+                    }
             }
             else -> value.toString()
+        }
+    }
+
+    /** `INF` / `-INF` / `NaN` per XSD, or null for every finite number and every exact type. */
+    private fun xsdNonFiniteOrNull(value: Number): String? {
+        val d = when (value) {
+            is Double -> value
+            is Float -> value.toDouble()
+            else -> return null   // Long, BigInteger and BigDecimal cannot be non-finite
+        }
+        return when {
+            d.isNaN() -> "NaN"
+            d == Double.POSITIVE_INFINITY -> "INF"
+            d == Double.NEGATIVE_INFINITY -> "-INF"
+            else -> null
         }
     }
 }
@@ -422,7 +481,7 @@ object XMLFormat {
     /**
      * Parse XML string to UDM
      */
-    fun parse(xml: String): UDM {
-        return XML.parse(xml)
+    fun parse(xml: String, options: ParseOptions = ParseOptions.standard()): UDM {
+        return XML.parse(xml, options = options)
     }
 }

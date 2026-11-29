@@ -11,6 +11,8 @@ import com.glomidco.utlx.core.types.StandardLibrary
 import com.glomidco.utlx.core.types.TypeCheckResult
 import com.glomidco.utlx.core.types.TypeChecker
 import com.glomidco.utlx.core.udm.UDM
+import com.glomidco.utlx.core.format.ParseOptions
+import com.glomidco.utlx.core.format.ParseProfile
 import com.glomidco.utlx.formats.avro.AvroSchemaParser
 import com.glomidco.utlx.formats.avro.AvroSchemaSerializer
 import com.glomidco.utlx.formats.csv.CSVDialect
@@ -61,7 +63,28 @@ class TransformationService {
                             stdlibLookup = functions.mapValues { (_, func) ->
                                 { args: List<UDM> -> func.execute(args) }
                             }
-                        } catch (e: Exception) {
+                            // B25: this lookup is the *only* native-safe path to the stdlib module.
+                            // If it ends up empty, every stdlib-module function (parseNumber, upper,
+                            // sum, …) silently falls back to reflection — which fails on the native
+                            // binary (NoSuchMethodException). Surface the size so an empty/partial
+                            // lookup is visible instead of mysterious "Undefined function" errors.
+                            if (functions.isEmpty()) {
+                                System.err.println(
+                                    "WARNING: stdlib lookup is EMPTY (StandardLibrary.getAllFunctions() " +
+                                    "returned no functions). All stdlib functions will fail on the native binary."
+                                )
+                            }
+                        } catch (e: Throwable) {
+                            // B25: NEVER swallow silently. A failure here (e.g. a GraalVM reachability
+                            // problem building the stdlib registry in the native image) is exactly what
+                            // makes parseNumber et al. unresolvable on the released binary. Log it loudly
+                            // — including the type/message — so the real native cause is diagnosable.
+                            System.err.println(
+                                "ERROR: failed to build stdlib lookup — stdlib functions will be " +
+                                "unavailable (falls back to reflection, which fails on native binaries): " +
+                                "${e.javaClass.name}: ${e.message}"
+                            )
+                            e.printStackTrace()
                             stdlibLookup = emptyMap()
                         }
                     }
@@ -83,27 +106,75 @@ class TransformationService {
     /**
      * Transformation options
      */
-    data class TransformOptions(
+    /**
+     * Options for [transform].
+     *
+     * Every field has a default, so Kotlin callers are unaffected when a field is added. Java
+     * callers are not: Kotlin default arguments do not exist on the JVM, so a Java `new
+     * TransformOptions(...)` binds to one exact constructor and stops compiling the moment the
+     * parameter list grows. That has now happened twice to an embedding integration — `parseProfile`
+     * and `maxLanguageVersion` turned a 4-argument call into a 6-argument one.
+     *
+     * `@JvmOverloads` emits one constructor per trailing-parameter prefix, so an existing Java call
+     * keeps compiling. **This only holds if new fields are APPENDED.** Inserting a field in the
+     * middle changes the meaning of an existing positional call rather than breaking it, which is
+     * worse than a compile error. Append only.
+     */
+    data class TransformOptions @JvmOverloads constructor(
         val verbose: Boolean = false,
         val pretty: Boolean = true,
         val strictTypes: Boolean = false,
-        val overrideOutputFormat: String? = null
+        val overrideOutputFormat: String? = null,
+        // F23 Phase 2: the parse strictness profile applied to ALL input readers. Default STANDARD
+        // (= prior behaviour). On a guard this is pinned to STRICT by deployment config, not here.
+        val parseProfile: ParseProfile = ParseProfile.STANDARD,
+        // F21: the engine language mode — the highest %utlx version this run will accept. Default is the
+        // latest the build understands (1.1); a 1.0-only ("UTLXe") deployment sets this to "1.0".
+        val maxLanguageVersion: String = com.glomidco.utlx.core.semantic.LanguageVersions.LATEST,
+        // F31: lexical fidelity. A numeric shape the model cannot spell back (negative zero,
+        // exponent notation) stays a string. APPENDED, per the @JvmOverloads note above.
+        val preserveNumericLexeme: Boolean = false,
+        // F33: PRESENTATION, not format. null = emit the serialized data (the normal path);
+        // "table" = render it for human reading instead. Distinct from overrideOutputFormat, which
+        // chooses what the data IS. APPENDED.
+        val presentation: String? = null
     )
 
     /**
      * Transform UTLX script with inputs
      * This is the ONLY transformation method - all transformation logic lives here
      */
-    fun transform(
+    /**
+     * The result of a transformation, including the output **as a UDM**.
+     *
+     * EB14: [transform] returns only serialised text, so every caller that needed to *inspect* the
+     * output — the engine's verdict check, above all — had nothing left to inspect. Re-parsing the
+     * text is not a substitute: a round trip is not guaranteed faithful (see B38/B39/B43), and it
+     * would make the inspection depend on the output format.
+     */
+    data class TransformOutcome(
+        val output: String,
+        val outputFormat: String,
+        val outputUDM: UDM,
+    )
+
+    /**
+     * As [transform], but also hands back the output UDM.
+     *
+     * [transform] delegates here and drops the UDM, so the two can never diverge.
+     */
+    fun transformWithUdm(
         utlxSource: String,
         inputs: Map<String, InputData>,
         options: TransformOptions = TransformOptions()
-    ): Pair<String, String> {  // Returns (output, outputFormat)
+    ): TransformOutcome {
 
         // Step 1: Compile the UTLX script (using CLI's proven compileScript logic)
         val program = compileScript(utlxSource, options)
 
         // Step 2: Parse inputs using format from header if not specified
+        // F23 Phase 2: resolve the parse profile once; every reader receives it (uniform policy).
+        val parseOpts = ParseOptions.of(options.parseProfile, options.preserveNumericLexeme)
         val inputUDMs = inputs.mapValues { (name, inputData) ->
             // Priority: explicit format > header format > auto-detect
             val format = inputData.format
@@ -120,14 +191,15 @@ class TransformationService {
 
             // B20: prefer raw bytes (non-UTF-8 safe) over pre-decoded String
             if (inputData.bytes != null) {
-                parseInputBytes(inputData.bytes, format, inputData.charset, formatOptions)
+                parseInputBytes(inputData.bytes, format, inputData.charset, formatOptions, parseOpts)
             } else {
-                parseInput(inputData.content, format, formatOptions)
+                parseInput(inputData.content, format, formatOptions, parseOpts)
             }
         }
 
         // Step 3: Execute transformation
-        val interpreter = Interpreter()
+        // F21: the engine runs in the configured language mode; a 1.0-only mode rejects a %utlx 1.1 header.
+        val interpreter = Interpreter(maxLanguageVersion = options.maxLanguageVersion)
 
         // B19 fix: Make stdlib functions available without reflection.
         // Build lookup map once (lazy — no startup cost), register on first use.
@@ -145,10 +217,27 @@ class TransformationService {
             println("[TransformationService] Output format: $outputFormat")
         }
 
-        // Step 5: Serialize output using format + format spec from header
-        val outputData = serializeOutput(outputUDM, outputFormat, program.header.outputFormat, options.pretty)
+        // Step 5: Serialize output using format + format spec from header — unless a presentation
+        // was asked for (F33), which renders the UDM for reading rather than emitting data.
+        val outputData = when (options.presentation?.lowercase()) {
+            null -> serializeOutput(outputUDM, outputFormat, program.header.outputFormat, options.pretty)
+            // The clash warning lives in TransformCommand, where an EXPLICIT --to is
+            // distinguishable from one that identity/expression mode computed for itself.
+            "table" -> renderTable(outputUDM)
+            else -> throw IllegalArgumentException(
+                "Unknown --format '${options.presentation}' (expected: table)")
+        }
 
-        return Pair(outputData, outputFormat)
+        return TransformOutcome(outputData, outputFormat, outputUDM)
+    }
+
+    fun transform(
+        utlxSource: String,
+        inputs: Map<String, InputData>,
+        options: TransformOptions = TransformOptions()
+    ): Pair<String, String> {  // Returns (output, outputFormat)
+        val outcome = transformWithUdm(utlxSource, inputs, options)
+        return Pair(outcome.output, outcome.outputFormat)
     }
 
     /**
@@ -214,9 +303,30 @@ class TransformationService {
     }
 
     /**
+     * Public entry point for parsing input data to UDM. Used by engine strategies.
+     */
+    fun parseInputPublic(data: String, format: String, options: Map<String, Any> = emptyMap(),
+                         parseProfile: ParseProfile = ParseProfile.STANDARD): UDM {
+        return parseInput(data, format, options, ParseOptions.of(parseProfile))
+    }
+
+    /**
+     * Public entry point for serializing UDM to output string. Used by engine strategies.
+     */
+    fun serializeOutputPublic(
+        udm: UDM,
+        format: String,
+        formatSpec: com.glomidco.utlx.core.ast.FormatSpec,
+        pretty: Boolean = true
+    ): String {
+        return serializeOutput(udm, format, formatSpec, pretty)
+    }
+
+    /**
      * Parse input - extracted from CLI's parseInput (EXACT copy to maintain 100% compatibility)
      */
-    private fun parseInput(data: String, format: String, options: Map<String, Any> = emptyMap()): UDM {
+    private fun parseInput(data: String, format: String, options: Map<String, Any> = emptyMap(),
+                           parseOpts: ParseOptions = ParseOptions.standard()): UDM {
         return try {
             when (format.lowercase()) {
                 "auto" -> {
@@ -239,86 +349,234 @@ class TransformationService {
                         }
                         else -> "json" // Default to JSON
                     }
-                    parseInput(data, detectedFormat, options)
+                    parseInput(data, detectedFormat, options, parseOpts)
                 }
                 "xml" -> {
                     val arrayHints = (options["arrays"] as? List<*>)
                         ?.mapNotNull { it as? String }
                         ?.toSet()
                         ?: emptySet()
-                    XMLParser(data, arrayHints).parse()
+                    XMLParser(data, arrayHints, options = parseOpts).parse()
                 }
                 "json" -> {
-                    JSONParser(data).parse()
+                    JSONParser(data, parseOpts).parse()
                 }
                 "odata" -> {
-                    ODataJSONParser(data, options).parse()
+                    ODataJSONParser(data, options, parseOpts).parse()
                 }
                 "osch" -> {
-                    EDMXParser(data, options).parse()
+                    EDMXParser(data, options, parseOpts).parse()
                 }
                 "csv" -> {
                     val delimiter = (options["delimiter"] as? String)?.firstOrNull() ?: ','
                     val headers = (options["headers"] as? Boolean) ?: true
 
                     val dialect = CSVDialect(delimiter = delimiter)
-                    CSVParser(data, dialect).parse(hasHeaders = headers)
+                    CSVParser(data, dialect, parseOpts).parse(hasHeaders = headers)
                 }
                 "yaml", "yml" -> {
-                    YAMLParser().parse(data)
+                    YAMLParser().parse(data, YAMLParser.ParseOptions.fromProfile(parseOpts))
                 }
                 "xsd" -> {
                     val arrayHints = (options["arrays"] as? List<*>)
                         ?.mapNotNull { it as? String }
                         ?.toSet()
                         ?: emptySet()
-                    XSDParser(data, arrayHints).parse()
+                    XSDParser(data, arrayHints, parseOpts).parse()
                 }
                 "jsch" -> {
-                    JSONSchemaParser(data).parse()
+                    JSONSchemaParser(data, parseOpts).parse()
                 }
                 "tsch" -> {
-                    TableSchemaParser(data).parse()
+                    TableSchemaParser(data, parseOpts).parse()
                 }
                 "avro" -> {
-                    AvroSchemaParser().parse(data)
+                    AvroSchemaParser().parse(data, parseOpts)
                 }
                 "proto" -> {
-                    ProtobufSchemaParser().parse(data)
+                    ProtobufSchemaParser().parse(data)   // F23: own .proto grammar — no profile forward (open-q 4)
                 }
                 else -> throw IllegalArgumentException("Unsupported input format: $format")
             }
         } catch (e: Exception) {
-            System.err.println("Error parsing input: ${e.message}")
-            throw e
+            // B26: do NOT print here. The message is carried by the exception and printed once
+            // by Main.kt via CommandResult.Failure. Printing *and* rethrowing showed the user
+            // the same error twice — the defect B26 fixed on the parse path at line ~237 and
+            // left on this one. The "Error parsing input" context is kept by wrapping rather
+            // than by printing, so it still reaches the single message the user sees.
+            // The profiles exist precisely so a caller can decide how much malformed input to
+            // tolerate (F23/B31), but a user who meets the rejection has no way to learn that
+            // from the message — the parsers live in :formats and cannot name a CLI flag. Add
+            // the hint here, where the active profile is known and the flag is ours to name.
+            //
+            // Only when a LESS strict profile would actually help: silent on lenient (there is
+            // nothing stricter to blame) and silent for failures no profile governs, so the hint
+            // never promises a fix it cannot deliver.
+            throw IllegalStateException("Error parsing input: ${e.message}${profileHint(parseOpts, e)}", e)
         }
+    }
+
+    /**
+     * A one-line suggestion naming the profile that would accept this input, or "" when no
+     * profile change would help. Kept deliberately narrow: it matches on the conditions the
+     * profile actually governs (§4 — duplicate keys, nesting depth, comments, DOCTYPE/entities),
+     * rather than appending itself to every parse failure, where it would be noise at best and
+     * misleading at worst.
+     */
+    private fun profileHint(parseOpts: ParseOptions, e: Exception): String {
+        if (parseOpts.profile == ParseProfile.LENIENT) return ""
+        val lenient = ParseOptions.of(ParseProfile.LENIENT)
+        val message = (e.message ?: "").lowercase()
+
+        // Each arm asks the profile table whether lenient is ACTUALLY more permissive for this
+        // specific setting, instead of assuming it. That is not pedantry: maxDepth is 256 under
+        // BOTH standard and lenient (only strict differs, at 64), so a depth failure on standard
+        // cannot be relieved by any profile — an assumed hint would have sent the user to a dead
+        // end. Reading the real options also keeps this correct if the §4 table is ever retuned.
+        val relief = when {
+            "duplicate" in message &&
+                lenient.allowDuplicateKeys && !parseOpts.allowDuplicateKeys ->
+                "the last value wins"
+
+            ("depth" in message || "nesting" in message) &&
+                lenient.maxDepth > parseOpts.maxDepth ->
+                "the depth limit rises from ${parseOpts.maxDepth} to ${lenient.maxDepth}"
+
+            "comment" in message &&
+                lenient.allowComments && !parseOpts.allowComments ->
+                "comments are allowed"
+
+            "doctype" in message &&
+                lenient.allowDoctype && !parseOpts.allowDoctype ->
+                "a DOCTYPE is allowed"
+
+            "entity" in message &&
+                lenient.allowUndefinedEntities && !parseOpts.allowUndefinedEntities ->
+                "undefined entities pass through"
+
+            else -> return ""
+        }
+        return "\n       Hint: this input is rejected under the '${parseOpts.profile.name.lowercase()}' " +
+            "parse profile. Re-run with --parse-profile lenient to accept it ($relief)."
     }
 
     /**
      * B20: Parse input from raw bytes. Uses format-specific encoding detection.
      * Falls back to String-based parsing if ByteArray constructor is not available for the format.
      */
-    private fun parseInputBytes(bytes: ByteArray, format: String, charset: java.nio.charset.Charset? = null, options: Map<String, Any> = emptyMap()): UDM {
+    private fun parseInputBytes(bytes: ByteArray, format: String, charset: java.nio.charset.Charset? = null, options: Map<String, Any> = emptyMap(),
+                                parseOpts: ParseOptions = ParseOptions.standard()): UDM {
         return when (format.lowercase()) {
             "xml" -> {
                 val arrayHints = (options["arrays"] as? List<*>)?.mapNotNull { it as? String }?.toSet() ?: emptySet()
-                XMLParser(bytes, arrayHints).parse()
+                XMLParser(bytes, arrayHints, options = parseOpts).parse()
             }
-            "json" -> JSONParser(bytes).parse()
+            "json" -> JSONParser(bytes, parseOpts).parse()
             "csv" -> {
                 val delimiter = (options["delimiter"] as? String)?.firstOrNull() ?: ','
                 val headers = (options["headers"] as? Boolean) ?: true
                 val dialect = CSVDialect(delimiter = delimiter)
-                CSVParser(bytes, charset, dialect).parse(hasHeaders = headers)
+                CSVParser(bytes, charset, dialect, parseOpts).parse(hasHeaders = headers)
             }
-            "yaml", "yml" -> YAMLParser().parse(bytes, charset)
-            "odata" -> ODataJSONParser(bytes, options).parse()
+            "yaml", "yml" -> YAMLParser().parse(bytes, charset, YAMLParser.ParseOptions.fromProfile(parseOpts))
+            "odata" -> ODataJSONParser(bytes, options, parseOpts).parse()
             else -> {
                 // Formats without ByteArray constructors — decode and use String path
                 val text = String(bytes, charset ?: Charsets.UTF_8)
-                parseInput(text, format, options)
+                parseInput(text, format, options, parseOpts)
             }
         }
+    }
+
+    /**
+     * F33 — `--format table`: a column-aligned view of records, for reading in a
+     * terminal.
+     *
+     * **This is a PRESENTATION, not a format**, and the distinction is the whole design:
+     *
+     *     --to / --output-format    what the data IS      json, xml, csv — parseable, round-trippable
+     *     --format                  how it is SHOWN       table — for a human, read once, never parsed
+     *
+     * `--format` is what `lint`, `validate`, `functions` and `udm` already call this (and what
+     * docker and git call it); `-o` was unavailable, meaning the output FILE here.
+     *
+     * **No `-f` short form on `transform`.** `-f` means *file* across the ecosystem — jq, kubectl,
+     * tar, make, grep, `docker build` — and docker spends no short flag on `--format` at all. Here
+     * the collision is live, because the script is positional: `-f report.utlx data.json` eats the
+     * script as a format value and makes the DATA the script, failing with "Expected '---'
+     * separator". `lint` and `validate` keep their pre-existing `-f` because neither takes a script
+     * positionally — a reason, not an oversight.
+     *
+     * The first implementation put `table` in `--to` and it needed two special cases to survive:
+     * a refusal in [parseInput], because every other `--to` value is also a valid `--from` value,
+     * and a substitution in the `-e` header synthesis, because `output table` is not in the `%utlx`
+     * grammar. Both are **gone** rather than rewritten — a non-format in the format slot is what
+     * created them, and that is the clearest evidence the axis was wrong. Nothing here is a
+     * reserved word; a later `-f wide` or `-f summary` costs no grammar at all.
+     *
+     * Rendered from the UDM directly, NOT by serializing to CSV and aligning the result. That was
+     * tried first and is broken, because `prettyPrintCSV` splits on the delimiter without
+     * honouring CSV quoting:
+     *
+     *     csv    ccy-allowed,"Field 'ccy' value 'GBP' is not one of [EUR, USD]"
+     *     table  ccy-allowed | "Field 'ccy' value 'GBP' is not one of [EUR | USD]"
+     *
+     * The comma inside a quoted value became a column break and the quotes survived into the
+     * output, so any message, address or list in a cell was mangled. That is a defect in
+     * `prettyPrintCSV` itself, not an unlucky composition, and is reported separately.
+     *
+     * Shape rules, chosen so this never fails on real data:
+     *  - an **array of objects** is the normal case: columns are the union of keys in first-seen
+     *    order, so a row missing a key leaves that cell blank instead of shifting the row;
+     *  - a **single object** is one row;
+     *  - anything else becomes a **one-column** table;
+     *  - a **nested value** renders as compact JSON — bounded and informative, never the Kotlin
+     *    `toString()` dump the CSV route produced;
+     *  - **numbers go through `ExactNumber.renderScalarText`**, the same path as every other output,
+     *    so a BigDecimal keeps the scale it was written with (B35);
+     *  - **no rows** renders as empty output, not a bare header — nothing to read is nothing to show.
+     */
+    private fun renderTable(udm: UDM): String {
+        fun cell(v: UDM?): String = when (v) {
+            null -> ""
+            is UDM.Scalar -> when (val raw = v.value) {
+                null -> ""
+                is Number -> com.glomidco.utlx.core.format.ExactNumber.renderScalarText(raw)
+                else -> raw.toString()
+            }
+            else -> JSONSerializer(prettyPrint = false).serialize(v)
+        }
+
+        val asRecords: List<UDM.Object>? = when (udm) {
+            is UDM.Object -> listOf(udm)
+            is UDM.Array -> udm.elements.filterIsInstance<UDM.Object>()
+                .takeIf { it.size == udm.elements.size && it.isNotEmpty() }
+            else -> null
+        }
+
+        val columns: List<String>
+        val rows: List<List<String>>
+        if (asRecords != null) {
+            columns = asRecords.flatMap { it.properties.keys }.distinct()
+            rows = asRecords.map { o -> columns.map { c -> cell(o.properties[c]) } }
+        } else {
+            columns = listOf("value")
+            rows = when (udm) {
+                is UDM.Array -> udm.elements.map { listOf(cell(it)) }
+                else -> listOf(listOf(cell(udm)))
+            }
+        }
+        if (rows.isEmpty() || columns.isEmpty()) return ""
+
+        val widths = columns.indices.map { i ->
+            maxOf(columns[i].length, rows.maxOf { it.getOrElse(i) { "" }.length })
+        }
+        fun line(cells: List<String>) = cells.indices
+            .joinToString(" | ") { cells[it].padEnd(widths[it]) }
+            .trimEnd()
+
+        val header = line(columns)
+        return (listOf(header, "-".repeat(header.length)) + rows.map { line(it) }).joinToString("\n")
     }
 
     /**
@@ -436,8 +694,9 @@ class TransformationService {
                 else -> throw IllegalArgumentException("Unsupported output format: $format")
             }
         } catch (e: Exception) {
-            System.err.println("Error serializing output: ${e.message}")
-            throw e
+            // B26: as above — carry the context on the exception instead of printing it, so the
+            // user sees one message rather than the same failure twice.
+            throw IllegalStateException("Error serializing output: ${e.message}", e)
         }
     }
 

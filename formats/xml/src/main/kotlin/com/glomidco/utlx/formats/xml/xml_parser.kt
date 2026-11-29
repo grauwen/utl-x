@@ -1,6 +1,8 @@
 package com.glomidco.utlx.formats.xml
 
 import com.glomidco.utlx.core.udm.UDM
+import com.glomidco.utlx.core.format.ParseOptions
+import com.glomidco.utlx.core.format.ExactNumber
 import java.io.ByteArrayInputStream
 import java.io.InputStreamReader
 import java.io.Reader
@@ -33,26 +35,36 @@ import java.nio.charset.Charset
  * @param inheritNamespaces If true, namespace declarations are inherited to all child elements (causes pollution).
  *                          If false (default), namespace declarations stay only on declaring elements (clean output).
  */
+// §4.1 per-format SAFETY CEILING for the (recursive) XML reader: the effective depth bound is
+// min(ParseOptions.maxDepth, this). XML crashes ~3778 @ 2 MB stack (B32); 1024 keeps ~3.7× margin.
+// This clamp guards against a high configured maxDepth; it never fires at the default 64/256.
+// F22 (iterative) removes the stack bound and this ceiling.
+private const val XML_MAX_SAFE_DEPTH = 1024
+
 class XMLParser(
     private val source: Reader,
     private val arrayHints: Set<String> = emptySet(),
-    private val inheritNamespaces: Boolean = false
+    private val inheritNamespaces: Boolean = false,
+    // Parse profile: per-profile depth bound (clamped to XML_MAX_SAFE_DEPTH, §4.1) + DOCTYPE and
+    // undefined-entity policy (B29). Deployment policy; default STANDARD. See core/format/ParseOptions.
+    private val options: ParseOptions = ParseOptions.standard()
 ) {
     private var current = 0
     private var line = 1
     private var column = 1
     private val text = source.readText()
+    private var depth = 0
 
-    constructor(xml: String, arrayHints: Set<String> = emptySet(), inheritNamespaces: Boolean = false) :
-        this(StringReader(xml), arrayHints, inheritNamespaces)
+    constructor(xml: String, arrayHints: Set<String> = emptySet(), inheritNamespaces: Boolean = false, options: ParseOptions = ParseOptions.standard()) :
+        this(StringReader(xml), arrayHints, inheritNamespaces, options)
 
     /**
      * B20: Construct from raw bytes. Detects encoding from BOM and XML declaration.
      * UTF-16LE (FF FE), UTF-16BE (FE FF), UTF-8 BOM (EF BB BF), or XML encoding="..." declaration.
      * Falls back to UTF-8 if no encoding is detected.
      */
-    constructor(bytes: ByteArray, arrayHints: Set<String> = emptySet(), inheritNamespaces: Boolean = false) :
-        this(InputStreamReader(ByteArrayInputStream(bytes), detectXmlCharset(bytes)), arrayHints, inheritNamespaces)
+    constructor(bytes: ByteArray, arrayHints: Set<String> = emptySet(), inheritNamespaces: Boolean = false, options: ParseOptions = ParseOptions.standard()) :
+        this(InputStreamReader(ByteArrayInputStream(bytes), detectXmlCharset(bytes)), arrayHints, inheritNamespaces, options)
     
     /**
      * Parse XML to UDM
@@ -95,7 +107,7 @@ class XMLParser(
         skipMisc()
 
         // Parse root element with empty namespace context
-        val root = parseElement(emptyMap())
+        val root = parseElementChecked(emptyMap())
 
         // B27: Skip epilog "misc" — trailing comments / PIs after the root element.
         skipMisc()
@@ -128,6 +140,22 @@ class XMLParser(
         return wrappedRoot
     }
     
+    // B32: depth-checked entry to every element — bounds recursion so deeply-nested XML is rejected
+    // cleanly instead of overflowing the stack. All element parsing routes through here.
+    private fun parseElementChecked(parentNamespaces: Map<String, String>): UDM {
+        // §4.1: per-profile bound, clamped to the XML safety ceiling while recursive (pre-F22).
+        val maxDepth = minOf(options.maxDepth, XML_MAX_SAFE_DEPTH)
+        if (depth >= maxDepth) {
+            throw XMLParseException("Maximum nesting depth ($maxDepth) exceeded", line, column)
+        }
+        depth++
+        try {
+            return parseElement(parentNamespaces)
+        } finally {
+            depth--
+        }
+    }
+
     private fun parseElement(parentNamespaces: Map<String, String>): UDM {
         consume('<', "Expected '<'")
 
@@ -139,7 +167,12 @@ class XMLParser(
         while (peek() != '>' && peek() != '/') {
             val attrName = parseName()
             skipWhitespace()
-            consume('=', "Expected '=' after attribute name")
+            if (peek() == '>') {
+                error("XML parse error at $line:$column - Found '$attrName' after element name '$name'. " +
+                    "This looks like a space inside an element name (e.g., '<$name $attrName>' should be '<$name$attrName>'). " +
+                    "XML element names cannot contain spaces.")
+            }
+            consume('=', "Expected '=' after attribute name '$attrName' in element '$name'")
             skipWhitespace()
             val attrValue = parseAttributeValue()
             attributes[attrName] = attrValue
@@ -160,6 +193,14 @@ class XMLParser(
         // Decide whether to inherit namespace declarations
         // By default (inheritNamespaces=false), keep only declarations from this element (clean output)
         // If inheritNamespaces=true, merge parent namespaces (causes pollution but preserves full context)
+        //
+        // Either way xmlns declarations STAY in the attribute map: buildNsContextMetadata below
+        // and the serializers need the full set. Do not filter them here, and do not reintroduce a
+        // "has real attributes" test in the parser -- that distinction (xmlns bookkeeping vs. an
+        // actual attribute) decides whether a _text-only element may collapse to a bare value,
+        // which depends on writeAttributes and the output format. It is made where the output is
+        // produced: json_serializer.kt, YAMLSerializer.kt and Interpreter's unwrap. B14 added the
+        // test, and a copy of it sat unread in this function until the 1.4.0 warning cleanup.
         val finalAttributes = if (inheritNamespaces) {
             val merged = attributes.toMutableMap()
             merged.putAll(namespaces)
@@ -182,7 +223,7 @@ class XMLParser(
 
         // Parse content (text, child elements, or mixed)
         val children = mutableListOf<Pair<String, UDM>>()
-        val textContent = StringBuilder()
+        val textContent = TextBuffer()
 
         while (true) {
             skipWhitespace()
@@ -193,18 +234,26 @@ class XMLParser(
             } else if (peek() == '<') {
                 if (peek(4) == "<!--") {
                     skipComment()
+                } else if (peek(2) == "<?") {
+                    // B64: a processing instruction is legal ANYWHERE in content, not only in the
+                    // prolog and epilog. B27 taught the parser about PIs but only wired skipMisc
+                    // into those two places, so `<order><?pi data?>…` still reached parseName and
+                    // threw "Invalid name start: ?". Tested after "<!--" so the two <-prefixed
+                    // forms stay distinct; skipMisc itself is not reused here because DOCTYPE,
+                    // which it also handles, is illegal inside an element.
+                    skipProcessingInstruction()
                 } else if (peek(9) == "<![CDATA[") {
-                    val cdata = parseCDATA()
-                    textContent.append(cdata)
+                    // B41: everything inside CDATA is literal character data, trim must not reach it
+                    textContent.append(parseCDATA(), escaped = true)
                 } else {
                     // Child element - pass down namespace context
-                    val child = parseElement(namespaces)
+                    val child = parseElementChecked(namespaces)
                     val childName = (child as? UDM.Object)?.name ?: "element"
                     children.add(childName to child)
                 }
             } else if (!isAtEnd() && peek() != '<') {
                 // Text content
-                textContent.append(parseText())
+                parseTextInto(textContent)
             } else {
                 break
             }
@@ -221,12 +270,7 @@ class XMLParser(
         consume('>', "Expected '>'")
 
         // Build UDM based on content
-        val content = textContent.toString().trim()
-
-        // Check if element has real attributes (not just inherited xmlns declarations)
-        val hasRealAttributes = attributes.any { (key, _) ->
-            !key.startsWith("xmlns") && key != "xmlns"
-        }
+        val content = textContent.trimmed()
 
         return when {
             children.isEmpty() && content.isEmpty() -> {
@@ -306,20 +350,71 @@ class XMLParser(
         return sb.toString()
     }
     
-    private fun parseText(): String {
-        val sb = StringBuilder()
-        
+    /**
+     * Read one run of character data into [buffer], recording for each character whether the sender
+     * **escaped** it (B41). An entity or character reference is data the author wrote deliberately;
+     * a literal space is usually the pretty-printer's.
+     */
+    private fun parseTextInto(buffer: TextBuffer) {
         while (!isAtEnd() && peek() != '<') {
             if (peek() == '&') {
-                sb.append(parseEntityReference())
+                buffer.append(parseEntityReference(), escaped = true)
             } else {
-                sb.append(advance())
+                buffer.append(advance(), escaped = false)
             }
         }
-        
-        return sb.toString()
     }
     
+    /**
+     * Character data plus, per character, whether the sender **escaped** it.
+     *
+     * B41: XML leaf text is trimmed, because indentation is nearly always the pretty-printer's and
+     * not the author's. But that reasoning only covers *literal* whitespace. A character reference
+     * (`&#32;`, `&#x20;`) and the contents of a CDATA section are data the author went out of their
+     * way to write — no formatter emits them, and there is no reading of XML in which they are
+     * layout. So the trim steps over them, and only literal whitespace is removed:
+     *
+     * ```
+     * <A>\n  x</A>              ->  "x"        literal indentation, dropped as before
+     * <A>&#32;&#32;x</A>        ->  "  x"      escaped, kept
+     * <A><![CDATA[  x]]></A>    ->  "  x"      literal character data, kept
+     * <A>&#32;</A>              ->  " "        a significant blank, no longer an empty element
+     * ```
+     *
+     * Attribute values are unaffected — they were never trimmed.
+     */
+    private class TextBuffer {
+        private val text = StringBuilder()
+        private val escaped = StringBuilder()
+
+        fun append(s: String, escaped: Boolean) {
+            text.append(s)
+            repeat(s.length) { this.escaped.append(if (escaped) ESCAPED else LITERAL) }
+        }
+
+        fun append(c: Char, escaped: Boolean) {
+            text.append(c)
+            this.escaped.append(if (escaped) ESCAPED else LITERAL)
+        }
+
+        /** `trim()`, except that an escaped character is never trimmed. */
+        fun trimmed(): String {
+            var start = 0
+            var end = text.length
+            while (start < end && text[start].isWhitespace() && escaped[start] == LITERAL) start++
+            while (end > start && text[end - 1].isWhitespace() && escaped[end - 1] == LITERAL) end--
+            return text.substring(start, end)
+        }
+
+        private companion object {
+            // A parallel mask rather than a sentinel character in the text: reserving a character
+            // would need a proof that it can never appear in content, and character references can
+            // name very nearly anything. A mask needs no such argument.
+            const val LITERAL = '.'
+            const val ESCAPED = 'E'
+        }
+    }
+
     private fun parseEntityReference(): String {
         consume('&', "Expected '&'")
         val sb = StringBuilder()
@@ -337,29 +432,55 @@ class XMLParser(
             "apos" -> "'"
             "quot" -> "\""
             else -> {
-                // Numeric character reference
+                // Numeric character reference. B42: resolve by CODE POINT, not by Char — see
+                // codePointText. An unresolvable one is a well-formedness error, handled on the
+                // same profile axis as the undefined entity below (B29).
                 if (entity.startsWith("#x")) {
-                    val hex = entity.substring(2)
-                    try {
-                        hex.toInt(16).toChar().toString()
-                    } catch (e: NumberFormatException) {
-                        "&$entity;"
-                    }
+                    codePointText(entity.substring(2).toIntOrNull(16), entity)
                 } else if (entity.startsWith("#")) {
-                    val decimal = entity.substring(1)
-                    try {
-                        decimal.toInt().toChar().toString()
-                    } catch (e: NumberFormatException) {
-                        "&$entity;"
-                    }
-                } else {
-                    // Unknown entity - keep as is
+                    codePointText(entity.substring(1).toIntOrNull(), entity)
+                } else if (options.allowUndefinedEntities) {
+                    // lenient: keep the undefined entity as literal text
                     "&$entity;"
+                } else {
+                    // B29: a reference to an undefined entity is a well-formedness error — reject (standard/strict)
+                    throw XMLParseException("Undefined entity reference: &$entity;", line, column)
                 }
             }
         }
     }
     
+    /**
+     * B42: the text of a numeric character reference, resolved by **code point**.
+     *
+     * `Int.toChar()` keeps only the low 16 bits, so every reference above the BMP was silently
+     * mangled into a different character:
+     *
+     * ```
+     * &#128512;  / &#x1F600;   (U+1F600 😀)  ->  U+F600, a private-use character
+     * ```
+     *
+     * Nothing reported it, because the result is a perfectly valid string — just not the one the
+     * document said. [Character.toChars] builds the surrogate pair the code point actually needs.
+     * The same truncation made a reference to an illegal character (NUL, a lone surrogate, anything
+     * past U+10FFFF) produce a corrupt result instead of an error, so those are now rejected on the
+     * profile axis the undefined-entity case already uses (B29): reject under standard/strict, keep
+     * the reference as literal text when [ParseOptions.allowUndefinedEntities] is set.
+     *
+     * A literal astral character in the document body was never affected — it arrives as a surrogate
+     * pair from the reader and is copied through unchanged.
+     */
+    private fun codePointText(cp: Int?, entity: String): String {
+        if (cp != null && isLegalXmlChar(cp)) return String(Character.toChars(cp))
+        if (options.allowUndefinedEntities) return "&$entity;"
+        throw XMLParseException("Invalid character reference: &$entity;", line, column)
+    }
+
+    /** XML 1.0 §2.2 `Char`: `#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]`. */
+    private fun isLegalXmlChar(cp: Int): Boolean =
+        cp == 0x9 || cp == 0xA || cp == 0xD ||
+            cp in 0x20..0xD7FF || cp in 0xE000..0xFFFD || cp in 0x10000..0x10FFFF
+
     private fun parseCDATA(): String {
         // <![CDATA[...]]>
         repeat(9) { advance() } // Skip <![CDATA[
@@ -400,7 +521,7 @@ class XMLParser(
      */
     private fun isXmlDeclaration(): Boolean {
         if (peek(5) != "<?xml") return false
-        val next = if (current + 5 < text.length) text[current + 5] else ' '
+        val next = if (current + 5 < text.length) text[current + 5] else '\u0000'
         return next == ' ' || next == '\t' || next == '\r' || next == '\n' || next == '?'
     }
 
@@ -438,11 +559,20 @@ class XMLParser(
     }
 
     private fun skipDoctype() {
+        // B29: strict rejects a DOCTYPE outright; standard/lenient skip it. (standard still rejects any
+        // undefined entity the body then references — see parseEntityReference.)
+        if (!options.allowDoctype) {
+            throw XMLParseException("DOCTYPE not allowed", line, column)
+        }
         // <!DOCTYPE ... [ internal subset ] >
         repeat(9) { advance() } // Skip <!DOCTYPE
         var depth = 0 // bracket depth of an internal subset — a '>' inside it is not the end
         while (!isAtEnd()) {
-            when (val c = advance()) {
+            // Was `when (val c = advance())`. The binding was never referenced -- every branch
+            // matches a literal and none needs the character itself -- so 1.4.0 dropped it. The
+            // subject is still evaluated exactly once per iteration, so the scan advances
+            // identically; only the unused name is gone.
+            when (advance()) {
                 '['  -> depth++
                 ']'  -> if (depth > 0) depth--
                 '>'  -> if (depth == 0) return
@@ -494,10 +624,20 @@ class XMLParser(
     private fun isAtEnd(): Boolean = current >= text.length
     
     /**
-     * Try to parse string as number, return null if not a number
+     * Try to parse string as number, return null if not a number.
+     *
+     * B35: exact representation. XML previously routed every numeric value through Double, so it
+     * corrupted int64 that JSON preserved — the same value differed by which parser read it.
+     * Whether text counts as numeric is decided exactly as before.
      */
     private fun tryParseNumber(str: String): UDM.Scalar? {
-        return str.toDoubleOrNull()?.let { UDM.Scalar.number(it) }
+        // F31: under preserveNumericLexeme a shape the numeric model cannot spell back — negative
+        // zero, exponent notation — declines to be a number, and the caller's `?:` keeps the text
+        // exactly as written. Returning null rather than a string Scalar is deliberate: the caller
+        // already builds the string, so the original content passes through untouched.
+        if (options.preserveNumericLexeme && ExactNumber.isLexicallyLossy(str)) return null
+        // B39: infer from free text, so a leading-zero identifier stays a string.
+        return ExactNumber.inferredOrNull(str)?.let { UDM.Scalar.number(it) }
     }
 
     /**
@@ -551,12 +691,12 @@ object XML {
      * @param inheritNamespaces If true, namespace declarations are inherited (causes pollution).
      *                          If false (default), only keeps declarations on declaring elements (clean).
      */
-    fun parse(xml: String, arrayHints: Set<String> = emptySet(), inheritNamespaces: Boolean = false): UDM {
-        return XMLParser(xml, arrayHints, inheritNamespaces).parse()
+    fun parse(xml: String, arrayHints: Set<String> = emptySet(), inheritNamespaces: Boolean = false, options: ParseOptions = ParseOptions.standard()): UDM {
+        return XMLParser(xml, arrayHints, inheritNamespaces, options).parse()
     }
 
-    fun parse(bytes: ByteArray, arrayHints: Set<String> = emptySet(), inheritNamespaces: Boolean = false): UDM {
-        return XMLParser(bytes, arrayHints, inheritNamespaces).parse()
+    fun parse(bytes: ByteArray, arrayHints: Set<String> = emptySet(), inheritNamespaces: Boolean = false, options: ParseOptions = ParseOptions.standard()): UDM {
+        return XMLParser(bytes, arrayHints, inheritNamespaces, options).parse()
     }
 }
 

@@ -2,6 +2,7 @@ package com.glomidco.utlx.formats.xsd
 
 import com.glomidco.utlx.core.udm.UDM
 import com.glomidco.utlx.formats.xml.XMLParser
+import com.glomidco.utlx.core.format.ParseOptions
 import java.io.Reader
 import java.io.StringReader
 
@@ -50,16 +51,17 @@ import java.io.StringReader
  */
 class XSDParser(
     private val source: Reader,
-    private val arrayHints: Set<String> = emptySet()
+    private val arrayHints: Set<String> = emptySet(),
+    private val parseOptions: ParseOptions = ParseOptions.standard()   // F23: forwarded to the inner XMLParser (Tier-2 wrapper; already bounded at standard)
 ) {
-    constructor(xsd: String, arrayHints: Set<String> = emptySet()) : this(StringReader(xsd), arrayHints)
+    constructor(xsd: String, arrayHints: Set<String> = emptySet(), parseOptions: ParseOptions = ParseOptions.standard()) : this(StringReader(xsd), arrayHints, parseOptions)
 
     /**
      * Parse XSD to UDM
      */
     fun parse(): UDM {
         // Step 1: Parse as XML with array hints
-        val xmlParser = XMLParser(source, arrayHints)
+        val xmlParser = XMLParser(source, arrayHints, options = parseOptions)
         val xmlUDM = xmlParser.parse()
         if (xmlUDM is UDM.Object) {
         }
@@ -211,8 +213,12 @@ class XSDParser(
         // Extract target namespace
         val targetNamespace = schema.attributes["targetNamespace"] ?: ""
 
-        // Enhance all child elements with scope tagging
-        val enhancedProperties = schema.properties.mapValues { (key, value) ->
+        // Enhance all child elements with scope tagging.
+        // The destructured key was named `key` and never used; 1.4.0 replaced it with `_`. Scope
+        // tagging here depends only on the value and the fixed isTopLevel = true, not on the
+        // element's name -- if it ever needs the name (to skip xsd:annotation by key, say), bind it
+        // again rather than reaching for schema.properties a second time.
+        val enhancedProperties = schema.properties.mapValues { (_, value) ->
             tagWithScope(value, isTopLevel = true)
         }
 
