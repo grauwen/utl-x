@@ -57,7 +57,7 @@ code change is invisible to it until you rebuild that jar.
 cd conformance-suite && python3 utlx/runners/cli-runner/simple-runner.py
 ```
 
-**591 tests** (2026-11-26). Must run from `conformance-suite/`; the runner uses
+**593 tests** (2026-11-29). Must run from `conformance-suite/`; the runner uses
 relative paths. Append a category to narrow: `stdlib/array`, `formats/xml`,
 `language/selectors`.
 
@@ -77,16 +77,17 @@ GitHub Actions page says nothing about a change under `modules/`.
 **This suite only exercises the INTERPRETED path.** It shells out to the CLI, which
 runs `Interpreter`, and the transform command has no strategy flag. UTL-X has three
 execution strategies — TEMPLATE (the interpreter), COPY, and COMPILED (the
-`ASTCompiler`, and what the UTLXe engine runs by default). A green 591/591 says
+`ASTCompiler`, and what the UTLXe engine runs by default). A green 593/593 says
 nothing about two of them:
 
 ```bash
-./gradlew :modules:engine:test       # 1063 tests, incl. ConformanceStrategyParityTest (423)
+./gradlew :modules:engine:test       # 1072 tests, incl. ConformanceStrategyParityTest (425)
 ```
 
-**Six bugs have come from this gap** — B34 (`&&`/`||`), B35 (exact numerics),
+**Seven bugs have come from this gap** — B34 (`&&`/`||`), B35 (exact numerics),
 EB03 (`"5" == 5`), B48 (path steps projecting over a sequence), B63 (a document
-`null` vs the `null` literal), B73 (`findIndex` with no match) — each a case where the
+`null` vs the `null` literal), B73 (`findIndex` with no match), EB24 (attributes
+discarded from a text-only XML element) — each a case where the
 two paths disagreed. Four were
 fixed in the interpreter while the compiled path silently diverged; **B63 ran the
 other way** — the compiled path was right and the interpreter was wrong, so a script
@@ -95,6 +96,17 @@ reference. B48 is the clearest warning:
 the interpreter-only fix passed core, stdlib, CLI *and* all 571 conformance tests,
 and still returned `null` on COPY and COMPILED where TEMPLATE returned the right
 answer. It turned a loud consistent error into a silent strategy-dependent one.
+
+**EB24 is the warning about the CORPUS rather than the suite.** `$input.doc.item.@id` answered
+`null` on COPY and COMPILED and the attribute from the CLI, for the whole life of the compiled
+path, while 423 parity tests passed. The suite was working: the corpus had **eight** attribute
+accesses and every one was `$input.<root>.@attr`, the one depth that happens to work, so there
+was nothing to disagree about. It surfaced only when a fixture added for an unrelated reason
+(B74, hyphenated names) walked `$a.b.c.@attr` — a shape no fixture in 592 had ever walked. So
+when you add a fixture, the useful question is not "does this assert the right answer" but
+**"does this walk a path nothing else walks"** — and a parity failure on a fixture you wrote for
+something else is a finding, not noise. Decompose it before assuming it is about your change:
+EB24 looked like a hyphen bug and had nothing to do with hyphens.
 
 **B73 is the one to read if you are about to re-implement a stdlib function in
 `modules/core`.** Its cause was not a one-sided fix but a *second implementation that
