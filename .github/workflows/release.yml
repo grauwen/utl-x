@@ -13,6 +13,13 @@ on:
         default: false
         type: boolean
 
+env:
+  # Restored from main's 5f1070c0, which never reached this branch: the uat promotion took these
+  # workflows from development wholesale and overwrote the fixed versions. Forces GitHub's
+  # JavaScript actions onto Node 24. Set at workflow level rather than main's job level so every
+  # job in the file inherits it.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build-native:
     strategy:
@@ -49,15 +56,11 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           native-image-job-reports: 'true'
 
-      - name: Cache Gradle packages
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
+      # actions/cache@v5 crashes on the Windows runner, which is why main's 5f1070c0
+      # replaced it with Gradle's own action. setup-gradle handles the cache itself, including
+      # the read-only behaviour on non-default branches, so the hand-rolled key is not needed.
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Build native binary (Unix)
         if: runner.os != 'Windows'
@@ -113,15 +116,11 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Cache Gradle packages
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
+      # actions/cache@v5 crashes on the Windows runner, which is why main's 5f1070c0
+      # replaced it with Gradle's own action. setup-gradle handles the cache itself, including
+      # the read-only behaviour on non-default branches, so the hand-rolled key is not needed.
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       # `:modules:cli:jar` is finalizedBy verifyVersionBanner (CB08), so the CLI jar's manifest
       # version is already asserted by the build itself. The engine has no such gate yet, which
@@ -209,7 +208,10 @@ jobs:
 
       - name: Create GitHub Release
         if: ${{ !inputs.dry_run }}
-        uses: softprops/action-gh-release@v3
+        # Pinned to an exact patch rather than the floating @v3 alias, which currently
+        # resolves to v3.0.4 and will move. main pinned @v2.3.2 for the same reason; this
+        # keeps that discipline on the newer major.
+        uses: softprops/action-gh-release@v3.0.4
         with:
           tag_name: ${{ inputs.version }}
           name: UTL-X ${{ inputs.version }}
