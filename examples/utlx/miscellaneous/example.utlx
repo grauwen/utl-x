@@ -2,8 +2,9 @@
 input auto
 output json
 ---
+
 {
-  upperName: upper($input.name),
-  totalItems: sum($input.items),
-  itemCount: count($input.items)
+  upperName: input.name | upper,
+  totalItems: input.items | sum,
+  itemCount: input.items | count
 }
