@@ -11,7 +11,10 @@ BLUE='\033[0;34m'
 CYAN='\033[0;36m'
 NC='\033[0m'
 
-CLI_JAR="modules/cli/build/libs/cli-1.4.0.jar"
+# CB15: resolve the newest jar rather than naming a version — a pinned name dies at every
+# bump and silently runs the previous build until it does. The manifest carries the version.
+CLI_JAR="$(ls -t modules/cli/build/libs/cli-*.jar 2>/dev/null | head -n 1)"
+[ -n "$CLI_JAR" ] || { echo "no cli-*.jar in modules/cli/build/libs — run ./gradlew :modules:cli:jar" >&2; exit 1; }
 CLI_NATIVE="modules/cli/build/native/nativeCompile/utlx"
 ITERATIONS=100
 WARMUP_ITERATIONS=10

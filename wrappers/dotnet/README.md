@@ -40,7 +40,9 @@ dotnet build
 ## Running the Demo
 
 ```bash
-export UTLXE_JAR_PATH=../../modules/engine/build/libs/utlxe-1.4.0.jar
+# Absolute: `dotnet run`/`dotnet test` run the child with the PROJECT directory as its
+# working directory, so a path relative to wrappers/dotnet would not resolve there.
+export UTLXE_JAR_PATH="$(cd ../.. && ls -t "$PWD"/modules/engine/build/libs/utlxe-*.jar | head -n 1)"
 dotnet run --project samples/Demo/Demo.csproj
 ```
 
@@ -228,7 +230,9 @@ output xml              ← output format
 dotnet test --filter "FullyQualifiedName~VarintCodec"
 
 # Integration tests (requires UTLXe JAR)
-export UTLXE_JAR_PATH=../../modules/engine/build/libs/utlxe-1.4.0.jar
+# Absolute: `dotnet run`/`dotnet test` run the child with the PROJECT directory as its
+# working directory, so a path relative to wrappers/dotnet would not resolve there.
+export UTLXE_JAR_PATH="$(cd ../.. && ls -t "$PWD"/modules/engine/build/libs/utlxe-*.jar | head -n 1)"
 dotnet test
 ```
 

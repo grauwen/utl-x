@@ -201,6 +201,40 @@ The proposal: **1097 files changed, +115621/−3383, in 6 commits.** Thirteen di
 not ship are at zero tracked files; the two intended exceptions are `books` (main's two PDFs) and
 `proto` (the engine's protobuf contract).
 
+### After the gates: four fixes, and a regression caught before the merge
+
+The table above is Phase 6 as first measured, at `f9286c5f`. Five more commits followed, so the
+final figures are below it, not in it:
+
+| commit | what |
+|---|---|
+| `2a414a36` | EB24 — the engine discarded attributes from a text-only XML element |
+| `6436a3c0` | B74 — a transformation body produces one value (report + fix squashed) |
+| `a9e3efeb` | `release.yml` publishes `utlx` and `utlxe` as runnable fat jars |
+| `afeeb1ee` | `AGENTS.md` removed — development-only (§6.15) |
+| `070e493f` | workflows repaired — `main`'s `5f1070c0` fixes restored (§6.14) |
+
+Re-gated on `uat` at `afeeb1ee` (the last commit touching code):
+
+| gate | result |
+|---|---|
+| `./gradlew clean build` | 12m — **4923 tests, 0 failures** |
+| conformance corpus | **593/593** (591 + 2 new fixtures) |
+| `ConformanceStrategyParityTest` | **425**, 0 failures; 384 genuinely compiling |
+| `./gradlew :modules:cli:nativeCompile` | 3m 7s — binary verified, 726 catalogue entries |
+| `check-docs-boundary.py` / `check-no-pinned-versions.py` | 4/4 at baseline 26 / clean |
+
+The count reconciles exactly: `4898 + 16` (B74 unit) `+ 7` (EB24) `+ 2` (parity picking up the two
+new fixtures) `= 4923`. `070e493f` needed no re-gate — it touches only workflow YAML, which no
+Gradle task or fixture reads.
+
+Two of those commits came from a fixture written for an unrelated reason. `b74_hyphenated_names.yaml`
+was added for hyphen coverage and failed parity on its first run, exposing EB24 — a High-priority
+silent data-loss bug that had been reachable for the life of the compiled path. The corpus had
+**eight** attribute accesses and every one was depth-1, the only depth that worked; no fixture in
+592 had ever walked `$a.b.c.@attr`. The lesson for a future sync is in `AGENTS.md` on
+`development`: when adding a fixture, ask whether it walks a path nothing else walks.
+
 Gates as measured on `uat` after Phase 3: **4898 tests, 0 failures** (not 5093 — see §6.7) and
 **423 parity tests, 0 failures**; `check-docs-boundary.py` 4/4 at the 26 baseline. Build time
 7m 41s. `modules/engine` and `modules/bundle` compile and pass on a `main`-derived tree for the
@@ -328,6 +362,82 @@ The plan predicted "fewer conformance tests, because the LSP/daemon/MCP suites a
 `uat` reports **591/591 — identical to `development`**. `simple-runner.py` only ever ran the
 `conformance-suite/utlx` corpus, which is taken in full; the LSP, daemon-REST and MCP suites have
 their own runners and were never part of that number. Remove the caveat from Phase 6.
+
+**6.14 `main` carries commits `development` never received, and a take silently overwrites them.**
+
+This is the most expensive thing executing the plan taught, and §7's "EXACT" mechanic is what
+causes it. `5f1070c0` — *"fix: native build — ARM Windows compat, Windows cache crash, Node.js
+24"*, 8 May 2026 — was committed **on `main` only and never merged to `development`**:
+
+```bash
+git merge-base --is-ancestor 5f1070c0 development   # false
+```
+
+Phase 5 then took the six shipping workflows from `development` wholesale, which replaced `main`'s
+fixed files with `development`'s older ones. Four fixes were lost at once:
+
+| lost | `main` had | the take gave |
+|---|---|---|
+| Node 24 forcing | `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24` in all 4 workflows | absent from all 6 |
+| Windows cache crash | `gradle/actions/setup-gradle@v4` | `actions/cache@v5` — the crashing action |
+| delegation | `workflow_call` on `native-build.yml` | removed; `release.yml` duplicates the matrix |
+| supply chain | `action-gh-release` pinned `@v2.3.2` | floating `@v3` |
+
+Nothing caught it. Every gate stayed green, because **no Gradle task, conformance fixture or parity
+test reads a workflow file** — the only guard that looks at `.github/workflows` is
+`check-no-pinned-versions.py`, and it scans for version-pinned jars, not for lost fixes. The
+regression was found by reading, after asking the question directly: *does `uat` have at least the
+same quality as `main`?*
+
+**So add this to Phase 7, for every future sync:** before opening the PR, diff each shipping file
+against `main` and justify every line `main` has and `uat` does not.
+
+```bash
+# THE CHECK: compare content, and justify every line main has that uat does not
+for f in cli-ci docs-boundary jvm-and-conformance native-build release schema-validation; do
+  echo "== $f"; git diff origin/main uat -- ".github/workflows/$f.yml" | grep '^-' | grep -v '^---'
+done
+```
+
+**Content diff, not commit log.** The obvious-looking `git log origin/main --not development --
+<path>` does list commits `main` has and `development` lacks, but per §2 `main`'s entire 300-commit
+history is disjoint from `development`'s, so it returns **all** of them: 20 commits for
+`.github/workflows/` alone, of which exactly one (`5f1070c0`) still mattered; 5 for
+`CONTRIBUTING.md`; 300 repo-wide. It is useful for spotting *which paths* `main` has touched
+independently, and useless as a filter for what is at risk. Only the diff of final content answers
+the question.
+
+The fix was 6 files, +63/−29 (`3cbf1b91` on `development`, `070e493f` on `uat`), but only because
+it was noticed before the merge, not after.
+
+Note also what the direction of the loss was *not*: `development` is far ahead on the same files
+(the CB14 stale-jar-path fixes, `codecov-action@v5`). So a blanket revert to `main` would have been
+just as wrong as the take. Both branches held fixes the other lacked, which is exactly why the
+answer is a diff and a judgement, not a rule about which side wins.
+
+**6.15 `AGENTS.md` and `CLAUDE.md` do not ship, and that is now settled.**
+
+Phase 5 brought a purpose-written 225-line "main edition" of `AGENTS.md` (`cff095fa`). It was
+removed again in `afeeb1ee`, deliberately. The reasoning, so the next sync does not re-litigate it:
+
+- `main` has never had either file, so shipping one was a new decision, not a continuation.
+- `CONTRIBUTING.md` already ships to `main` and already covers the same ground — conformance ×9,
+  `simple-runner` ×4, `gradlew build`, `COMPILED` ×4, parity ×2, PascalCase, UDM — plus an
+  *AI-Assisted Contributions* section for the policy half. A second main-facing document repeating
+  it is duplication between two files that must agree.
+- Two editions of one file have to be synced by hand, and that failed within days: the main
+  edition's counts were stale (591/1063) while reality was 593/1072.
+
+Removal is safe because **every reference to `AGENTS.md` is a prose citation in backticks**, not a
+markdown link — checked with `git grep -E "\]\([^)]*AGENTS\.md"`, which returns nothing, so the
+docs linter's broken-link count is unaffected.
+
+Still owed, after the release: three durable facts live only in `AGENTS.md` and are absent from
+`CONTRIBUTING.md` — **`ServerSocket(0)` instead of a hardcoded port**, **`#` is not a comment**,
+and **the conformance suite exercises only the interpreted path**. Fold them into
+`CONTRIBUTING.md` on `development`. Do it just after a promotion, when the two editions of that
+file are closest; note that `CONTRIBUTING.md` is *itself* a two-edition file whose editions
+diverged on both branches independently, which is why this is not a cherry-pick.
 
 **6.10 Git hygiene, learned the hard way.**
 Two mistakes, both avoidable:

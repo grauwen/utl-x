@@ -436,8 +436,8 @@ cd conformance-suite/daemon-rest-api
 # Start UTLXD with daemon REST API on port 7779
 utlxd start --daemon-rest --daemon-rest-port 7779
 
-# Or using Java directly
-java -jar modules/daemon/build/libs/utlxd-1.4.0.jar start --daemon-rest --daemon-rest-port 7779
+# Or using Java directly (run from the repository root)
+java -jar "$(ls -t modules/daemon/build/libs/utlxd-*.jar | head -n 1)" start --daemon-rest --daemon-rest-port 7779
 ```
 
 ### Features
@@ -561,8 +561,8 @@ npm start
 # Start MCP Server with HTTP transport
 UTLX_MCP_TRANSPORT=http UTLX_MCP_PORT=3000 npm start
 
-# Ensure daemon REST API is running (backend dependency)
-java -jar modules/daemon/build/libs/utlxd-1.4.0.jar start --daemon-rest --daemon-rest-port 7779
+# Ensure daemon REST API is running (backend dependency; from the repository root)
+java -jar "$(ls -t modules/daemon/build/libs/utlxd-*.jar | head -n 1)" start --daemon-rest --daemon-rest-port 7779
 ```
 
 ### Features (Planned)

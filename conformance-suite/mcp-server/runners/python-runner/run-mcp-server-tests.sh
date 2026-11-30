@@ -45,7 +45,7 @@ if [ ! -f "$MCP_SERVER_DIR/dist/index.js" ]; then
 fi
 
 # Check daemon JAR (MCP server dependency)
-DAEMON_JAR="$PROJECT_ROOT/modules/daemon/build/libs/utlxd-1.4.0.jar"
+DAEMON_JAR="$(ls -t "$PROJECT_ROOT"/modules/daemon/build/libs/utlxd-*.jar 2>/dev/null | head -n 1)"
 if [ ! -f "$DAEMON_JAR" ]; then
     echo -e "${YELLOW}Daemon JAR not found. MCP server requires daemon REST API.${NC}"
     echo -e "${YELLOW}Building daemon...${NC}"

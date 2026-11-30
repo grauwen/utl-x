@@ -20,6 +20,13 @@ on:
   #     - 'schemas/**'
   #     - 'modules/analysis/**'
 
+env:
+  # Restored from main's 5f1070c0, which never reached this branch: the uat promotion took these
+  # workflows from development wholesale and overwrote the fixed versions. Forces GitHub's
+  # JavaScript actions onto Node 24. Set at workflow level rather than main's job level so every
+  # job in the file inherits it.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   validate-schemas:
     name: Validate Transformation Schemas

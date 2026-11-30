@@ -540,8 +540,9 @@ def main():
     )
     parser.add_argument(
         '--jar',
-        default='../../../../modules/daemon/build/libs/utlxd-1.4.0.jar',
-        help='Path to utlxd JAR file (relative to script directory)'
+        default=None,
+        help='Path to utlxd JAR (relative to script directory). '
+             'Omit to use the most recently built utlxd-*.jar.'
     )
     parser.add_argument(
         '-v', '--verbose',
@@ -554,7 +555,19 @@ def main():
     # Resolve paths
     script_dir = Path(__file__).parent
     test_root = script_dir.parent.parent / args.test_path
-    jar_path = script_dir / args.jar
+    # CB15: resolve the newest utlxd-*.jar rather than defaulting to a pinned filename. The
+    # default used to name utlxd-1.4.0.jar, a path that stopped existing at the next bump -- and
+    # because the daemon is started by this runner, the whole suite then failed on a missing file
+    # rather than on anything it was meant to test.
+    if args.jar:
+        jar_path = script_dir / args.jar
+    else:
+        libs = script_dir.parent.parent.parent.parent / "modules" / "daemon" / "build" / "libs"
+        jars = sorted(libs.glob("utlxd-*.jar"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not jars:
+            print_error(f"No utlxd-*.jar in {libs} — run ./gradlew :modules:daemon:jar")
+            return 1
+        jar_path = jars[0]
 
     if not test_root.exists():
         print_error(f"Test path not found: {test_root}")

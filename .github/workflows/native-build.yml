@@ -1,7 +1,15 @@
 name: Build Native Binaries
 
 on:
-  workflow_dispatch:  # Manual trigger only
+  workflow_dispatch:  # Manual trigger
+  workflow_call:      # Called by release.yml
+
+env:
+  # Restored from main's 5f1070c0, which never reached this branch: the uat promotion took these
+  # workflows from development wholesale and overwrote the fixed versions. Forces GitHub's
+  # JavaScript actions onto Node 24. Set at workflow level rather than main's job level so every
+  # job in the file inherits it.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   build-native:
@@ -39,15 +47,11 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           native-image-job-reports: 'true'
 
-      - name: Cache Gradle packages
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
+      # actions/cache@v5 crashes on the Windows runner, which is why main's 5f1070c0
+      # replaced it with Gradle's own action. setup-gradle handles the cache itself, including
+      # the read-only behaviour on non-default branches, so the hand-rolled key is not needed.
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Build native binary (Unix)
         if: runner.os != 'Windows'

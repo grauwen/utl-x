@@ -12,7 +12,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-ENGINE_JAR="$PROJECT_ROOT/modules/engine/build/libs/utlxe-1.4.0.jar"
+# CB15: resolve the newest jar rather than naming a version — a pinned name dies at every
+# bump and silently runs the previous build until it does. The manifest carries the version.
+ENGINE_JAR="$(ls -t "$PROJECT_ROOT"/modules/engine/build/libs/utlxe-*.jar 2>/dev/null | head -n 1)"
+[ -n "$ENGINE_JAR" ] || { echo "no utlxe-*.jar — run ./gradlew :modules:engine:jar" >&2; exit 1; }
 
 VERBOSE=false
 if [ "${1:-}" = "--verbose" ] || [ "${1:-}" = "-v" ]; then
