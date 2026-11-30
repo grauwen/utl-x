@@ -1,0 +1,34 @@
+#!/bin/bash
+# UTL-X Engine (UTLXE) wrapper script
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB_DIR="$SCRIPT_DIR/modules/engine/build/libs"
+
+# CB15: resolve the most recently built utlxe-*.jar instead of pinning a version. A pinned
+# name silently keeps running the previous release's jar after a bump, and the old jar is
+# still sitting in build/libs.
+ENGINE_JAR="$(ls -t "$LIB_DIR"/utlxe-*.jar 2>/dev/null | head -n 1)"
+
+if [[ -z "$ENGINE_JAR" ]]; then
+    echo "Error: no engine JAR found in $LIB_DIR" >&2
+    echo "Build it first: ./gradlew :modules:engine:jar" >&2
+    exit 1
+fi
+
+# EB25: the engine's GC policy. The same two variables as deploy/docker/Dockerfile.engine,
+# which is the authority, and the same values -- with one deliberate exception noted below, so
+# the contract is shared rather than identical. Documented in books/engine-azure, appendix B,
+# and justified in ch10 ("Why ZGC").
+#
+# Without them a plain `java -jar` gets G1 and a heap cap of a quarter of HOST ram, which on
+# a large machine is 24 GB against the 3 GB the engine is tuned for -- so heap backpressure,
+# which the engine is designed around, cannot be reproduced locally.
+: "${UTLXE_HEAP_SIZE:=3072m}"
+# NOT -XX:+UseContainerSupport: that flag is Linux-only (it reads cgroup limits) and on
+# macOS/Windows the JVM refuses to start with "Unrecognized VM option". The Dockerfile
+# sets it because the image is Linux; a cross-platform launcher cannot.
+: "${JAVA_OPTS:=-XX:+UseZGC -XX:+ZGenerational -XX:+AlwaysPreTouch}"
+
+# JAVA_OPTS is deliberately unquoted: it is a list of flags, not one argument.
+# shellcheck disable=SC2086
+exec java -Xmx"$UTLXE_HEAP_SIZE" $JAVA_OPTS -jar "$ENGINE_JAR" "$@"
