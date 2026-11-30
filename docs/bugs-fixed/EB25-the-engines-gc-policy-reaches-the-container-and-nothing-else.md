@@ -5,9 +5,10 @@
 > exists to apply it outside a container. The second statement is legitimate; its disagreeing with
 > the first is not.
 
-**Status:** Partly fixed — 2026-11-30. The build file is aligned (`-XX:+UseContainerSupport`
-added, `applicationName` set). **Still open:** no `utlxe` launcher exists, so running the engine
-outside a container still gets none of the policy — which is the half that affects anyone.
+**Status:** Fixed — 2026-11-30, for the engine's own surface. `utlxe`, `utlxe.bat` and
+`utlxe.ps1` exist and are verified to apply the policy; the build declaration is corrected.
+**A related defect is open elsewhere and is not EB:** both language wrappers spawn the engine with
+no JVM flags at all — see *The wrappers have the same defect* below.
 **Priority:** Medium. Container and Azure deployments are unaffected and correct, so no customer
 workload is mistuned. The cost falls on anyone running `utlxe` outside a container — a local
 benchmark, a reproduction of a production incident, a bare-metal or VM install — who silently gets
@@ -68,20 +69,32 @@ applicationDefaultJvmArgs = listOf(
 no workflow publishes a distribution, so the arguments currently reach no process. That is context,
 not the fault: see the Fix, where this declaration is kept.
 
-**The fault is one missing flag:** `-XX:+UseContainerSupport`, which the Dockerfile and the book
-both carry. The hardcoded `-Xmx3072m` is *not* a divergence — a Gradle declaration cannot read
-`UTLXE_HEAP_SIZE` at configuration time, and 3072m is precisely that variable's default, so the two
-agree on the value; the generated script's `$JAVA_OPTS` handling is what provides the override the
-Dockerfile gets from the variable.
+**The build declaration turned out not to be at fault at all.** An earlier pass read its omission
+of `-XX:+UseContainerSupport` as drift and added the flag "for alignment"; running the result showed
+the JVM refusing to start outside Linux, so the omission was deliberate-looking because it was
+*right*. The declaration's only real gap was cosmetic — `applicationName` was unset, so a
+distribution would have shipped `bin/engine` rather than `bin/utlxe`.
 
-So the same policy is written down four times:
+Nor is the hardcoded `-Xmx3072m` a divergence: a Gradle declaration cannot read `UTLXE_HEAP_SIZE`
+at configuration time, and 3072m is exactly that variable's default, so the two agree on the value
+while `$JAVA_OPTS` supplies the override at runtime.
+
+**What is actually wrong is row 4** — and it is wrong because of an absence, not a disagreement.
+
+So the same policy is written down several times — and, as the Verification section records, the
+difference between copies 1 and 2 turned out to be **correct**, not a defect:
 
 ```
-1. Dockerfile.engine ENV      AlwaysPreTouch  UseContainerSupport  UseZGC  ZGenerational
-2. build.gradle.kts jvmArgs   AlwaysPreTouch  ← MISSING            UseZGC  ZGenerational
-3. azure book appendix-b      AlwaysPreTouch  UseContainerSupport  UseZGC  ZGenerational
-4. plain java -jar            (none — measured)
+1. Dockerfile.engine ENV      AlwaysPreTouch  UseContainerSupport  UseZGC  ZGenerational   (Linux image)
+2. build.gradle.kts jvmArgs   AlwaysPreTouch  (rightly absent)     UseZGC  ZGenerational   (cross-platform)
+3. azure book appendix-b      AlwaysPreTouch  UseContainerSupport  UseZGC  ZGenerational   (documents 1)
+4. plain java -jar            (none — measured)                                            ← THE DEFECT
+5. utlxe launchers (new)      AlwaysPreTouch  (rightly absent)     UseZGC  ZGenerational
 ```
+
+`-XX:+UseContainerSupport` is Linux-only, so copies 1 and 3 are right to carry it and 2 and 5 are
+right not to. **Row 4 is the defect**: not that the copies differ, but that the ordinary way of
+starting the engine consults none of them.
 
 This is [CB14](CB14-a-release-version-written-down-in-eleven-places.md)'s shape applied to
 configuration rather than to a version string: one decision restated in several places and the
@@ -159,8 +172,36 @@ Three parts:
    named things after the Gradle project. A distribution would have shipped `bin/engine` with an
    `ENGINE_OPTS` override variable, while the jar is `utlxe` and every document calls the binary
    `utlxe`. Now `applicationName = "utlxe"`.
-3. **Point the engine docs at `./utlxe`** — `conformance-suite/utlxe/README.md` and the two wrapper
-   READMEs currently resolve a jar path by hand because there was nothing to point at.
+3. ~~**Point the engine docs at `./utlxe`**~~ — **retracted; does not apply.** Those three places
+   need a jar *path*, not a command: `conformance-suite/utlxe/runners/engine-runner.py` and both
+   wrapper clients read `UTLXE_JAR_PATH` and spawn the JVM themselves. A launcher cannot serve
+   them, and CB15 already made those paths version-agnostic. Proposing this was a guess about how
+   they were used rather than a reading of them.
+
+### The wrappers have the same defect — and it is WB, not EB
+
+Checking whether part 3 applied turned up something larger. Both language wrappers spawn the
+engine directly, with **no JVM arguments**:
+
+```csharp
+// wrappers/dotnet/src/UtlxClient/UtlxeProcess.cs:46
+Arguments = $"-jar \"{_jarPath}\" --mode stdio-proto --workers {_workers}"
+```
+```go
+// wrappers/go/utlxclient/client.go:71
+exec.Command(javaExe, "-jar", jarPath, "--mode", "stdio-proto", "--workers", ...)
+```
+
+So the **Open-M integration path** — the .NET and Go SDKs, and the BizTalk host built on the .NET
+client — runs the production engine on G1 with a heap cap derived from host RAM. That is the same
+policy loss this report describes, in a path that is *more* production-facing than a developer's
+local run, and it is not covered by adding a launcher: these clients never invoke one.
+
+**Filed here only as a pointer.** The component is `wrappers/*`, so it belongs under **WB** by the
+prefix rule in [the bug-report README](README.md) — the same split CB14 made when its defect
+reached the daemon (IB09) and the engine (EB23). Fixing it means C# and Go changes plus a decision
+about whether the flags are the client's default, an option, or the caller's business, which is a
+design question this report should not pre-empt.
 
 ### Deliberately not proposed
 
@@ -175,17 +216,41 @@ Three parts:
 
 ## Verification
 
-When fixed, the launcher's flags should be observed in the running process rather than assumed —
-reading them off `build.gradle.kts` is what hid this:
+Flags were observed in the **running process**, not read off a declaration — reading them off
+`build.gradle.kts` is what hid this in the first place.
 
-```bash
-./utlxe --mode http --admin-port 18099 &
-ps -o command= -p "$(pgrep -f utlxe-)" | tr ' ' '\n' | grep '^-X'
-#   expect: -Xmx3072m -XX:+UseZGC -XX:+ZGenerational -XX:+UseContainerSupport -XX:+AlwaysPreTouch
-UTLXE_HEAP_SIZE=512m ./utlxe --mode http --admin-port 18099 &   # and that the override takes
+| check | result |
+|---|---|
+| `./utlxe --mode http` | starts; `-Xmx3072m -XX:+UseZGC -XX:+ZGenerational -XX:+AlwaysPreTouch` all in effect; engine reports `is RUNNING` |
+| `UTLXE_HEAP_SIZE=512m ./utlxe` | `-Xmx512m` — override takes |
+| `JAVA_OPTS="-XX:+UseSerialGC" ./utlxe` | replaces the GC defaults, keeps `-Xmx` — override takes |
+| `modules/engine/scripts/utlxe` (generated) | starts, 4 X-flags in effect |
+| either launcher with no jar built | exit **1**, with the build command named |
+| `:modules:engine:createScripts` | generates `utlxe` + `utlxe.bat`; `$` escapes produce real shell variables |
+
+`utlxe.bat` and `utlxe.ps1` are **not** executed here — no Windows host was available. They are
+transcriptions of `utlx.bat`/`utlx.ps1`, which are known-good, with the same two variables added.
+
+### `-XX:+UseContainerSupport` must not be in a cross-platform launcher
+
+The first attempt at this fix put all four Dockerfile flags in the launcher. It would not start:
+
+```
+$ ./utlxe --mode http
+Unrecognized VM option 'UseContainerSupport'
+Error: Could not create the Java Virtual Machine.
 ```
 
-A guard is also possible and probably warranted, since this is the second configuration value to
-drift: assert that the flag list in `Dockerfile.engine` and the launcher agree, the way
-`scripts/check-no-pinned-versions.py` asserts no version is restated. Both are the same failure —
-one decision, several copies, no check that they match.
+That flag is **Linux-only** — it reads cgroup limits — and on macOS and Windows the JVM refuses to
+start when given it. So an earlier claim in this report was wrong twice over: the build file's
+omission of it was **not** a divergence to be fixed but the correct choice for a cross-platform
+artifact, and "align it with the Dockerfile" was advice that would have broken a plugin-generated
+distribution on two of three platforms. Both the build declaration and all five launchers now carry
+the three portable flags, with the exception commented in each.
+
+What survives of the alignment idea is narrower and still true: the launchers use the **same two
+variable names** as the Dockerfile — `UTLXE_HEAP_SIZE` and `JAVA_OPTS` — with the same values
+where the platform allows, so the override mechanism is shared even where the defaults cannot be.
+
+A guard remains worthwhile, but it must compare the *portable subset* rather than demand equality,
+or it would re-assert the mistake above.

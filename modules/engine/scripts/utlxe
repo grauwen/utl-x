@@ -1,0 +1,20 @@
+#!/bin/bash
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+LIB_DIR="$SCRIPT_DIR/../build/libs"
+
+# CB15: newest jar, never a pinned version -- after a bump the previous jar is
+# still sitting in build/libs and a pinned name would keep launching it.
+JAR="$(ls -t "$LIB_DIR"/utlxe-*.jar 2>/dev/null | head -n 1)"
+
+if [ -z "$JAR" ]; then
+    echo "Error: no utlxe JAR found in $LIB_DIR"
+    echo "Run './gradlew :modules:engine:jar' first"
+    exit 1
+fi
+
+# EB25: same two variables as Dockerfile.engine. NOT UseContainerSupport --
+# Linux-only, and macOS/Windows JVMs refuse to start when given it.
+: "${UTLXE_HEAP_SIZE:=3072m}"
+: "${JAVA_OPTS:=-XX:+UseZGC -XX:+ZGenerational -XX:+AlwaysPreTouch}"
+
+exec java -Xmx"$UTLXE_HEAP_SIZE" $JAVA_OPTS -jar "$JAR" "$@"
