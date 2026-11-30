@@ -95,10 +95,26 @@ dependencies {
 application {
     mainClass.set("com.glomidco.utlx.engine.MainKt")
 
+    // EB25: without this the plugin names everything after the Gradle project, so a distribution
+    // would ship `bin/engine` with an `ENGINE_OPTS` override variable, while the jar is `utlxe`
+    // (archiveBaseName below) and every document calls the binary `utlxe`.
+    applicationName = "utlxe"
+
+    // EB25: these must match deploy/docker/Dockerfile.engine's JAVA_OPTS, which is the authority
+    // and what every shipped deployment actually runs. `-XX:+UseContainerSupport` was missing here,
+    // so a distribution built through the `application` plugin would ignore cgroup memory limits
+    // and size its heap from the host instead. Kept rather than deleted even though nothing builds
+    // those scripts today: `stdio-proto` (Open-M) is how the .NET and Go wrappers drive the engine,
+    // and such a consumer may want a plugin-generated distribution.
+    //
+    // `-Xmx3072m` is the default of UTLXE_HEAP_SIZE, which the Dockerfile reads at runtime; a Gradle
+    // declaration cannot, so the value is restated and the generated script's $JAVA_OPTS handling
+    // provides the override. The documented policy is in books/engine-azure, appendix B ("Why ZGC").
     applicationDefaultJvmArgs = listOf(
         "-Xmx3072m",
         "-XX:+UseZGC",
         "-XX:+ZGenerational",
+        "-XX:+UseContainerSupport",
         "-XX:+AlwaysPreTouch"
     )
 }

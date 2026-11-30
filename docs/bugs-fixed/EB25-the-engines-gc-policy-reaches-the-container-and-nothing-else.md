@@ -5,7 +5,9 @@
 > exists to apply it outside a container. The second statement is legitimate; its disagreeing with
 > the first is not.
 
-**Status:** Open — found 2026-11-30.
+**Status:** Partly fixed — 2026-11-30. The build file is aligned (`-XX:+UseContainerSupport`
+added, `applicationName` set). **Still open:** no `utlxe` launcher exists, so running the engine
+outside a container still gets none of the policy — which is the half that affects anyone.
 **Priority:** Medium. Container and Azure deployments are unaffected and correct, so no customer
 workload is mistuned. The cost falls on anyone running `utlxe` outside a container — a local
 benchmark, a reproduction of a production incident, a bare-metal or VM install — who silently gets
@@ -142,10 +144,21 @@ Three parts:
    uses it. A declaration that is **deleted** has to be rediscovered, and a declaration that is
    **wrong** actively misleads — only the third is a defect.
 
-   Alignment also happens to be nearly free at runtime: Gradle's start-script template appends
-   `$JAVA_OPTS` after `DEFAULT_JVM_OPTS`, which is the same variable name the Dockerfile uses — so
-   the override mechanism already agrees across both paths. *Worth confirming against a generated
-   script when implementing, rather than taken from this report.*
+   **Done 2026-11-30.** Alignment is also free at runtime, confirmed against Gradle 8.5's actual
+   `unixStartScript.txt` rather than assumed:
+
+   ```
+   241:  DEFAULT_JVM_OPTS=${defaultJvmOpts}        ← applicationDefaultJvmArgs lands here
+   284:  printf '%s\n' "$DEFAULT_JVM_OPTS $JAVA_OPTS $${optsEnvironmentVar}" |
+   ```
+
+   `JAVA_OPTS` is appended *after* the defaults, so it overrides them — the same variable name the
+   Dockerfile uses, so the override mechanism already agrees across both paths.
+
+   One more misalignment found while checking that: **`applicationName` was unset**, so the plugin
+   named things after the Gradle project. A distribution would have shipped `bin/engine` with an
+   `ENGINE_OPTS` override variable, while the jar is `utlxe` and every document calls the binary
+   `utlxe`. Now `applicationName = "utlxe"`.
 3. **Point the engine docs at `./utlxe`** — `conformance-suite/utlxe/README.md` and the two wrapper
    READMEs currently resolve a jar path by hand because there was nothing to point at.
 
