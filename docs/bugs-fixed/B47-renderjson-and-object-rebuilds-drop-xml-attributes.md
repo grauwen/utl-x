@@ -24,6 +24,14 @@ input:  <a><b x="1">text</b></a>
 output: { "attr_via_access": "1", "json_text_has_attribute": false }
 ```
 
+> **Caution — this probe is a false negative and must not be used to verify the fix.** It searches
+> for `"x"`, but the emitted key is `"@x"`, so the quote-x-quote sequence never appears even when
+> the attribute *is* present. Checking `"@x"` returns `true`. Re-running the reporter's own probe
+> against a fixed build therefore still prints `false`, which on 2026-11-30 led to a wrong comment
+> being posted on issue #10 claiming the fix had failed. Verify with `contains(..., "@x")`, and
+> remember `renderJson` needs its third argument — `renderJson(v, pretty, true)` — or the script's
+> `output json { writeAttributes: true }`.
+
 The data is in the UDM — `.@x` reads it — and only `renderJson` leaves it out. The reporter also
 suspected `mapTree` and `mapKeys`, "not verified separately". **They were right**, and measuring it
 turned up two further faults they could not have seen:
