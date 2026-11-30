@@ -208,7 +208,7 @@ UTL-X is dual-licensed under AGPL-3.0 (open source) and a commercial license.
 
 ---
 
-**Last Updated:** January 2026  
-**Version:** 0.1.0 (Alpha)
+**Last Updated:** November 2026  
+**Version:** 1.4.5
 
 [Back to Repository](https://github.com/grauwen/utl-x)
