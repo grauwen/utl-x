@@ -284,7 +284,12 @@ class ConformanceStrategyParityTest {
             val out = mutableListOf<Fixture>()
 
             root.walkTopDown().filter { it.isFile && it.extension == "yaml" }.sorted().forEach { file ->
-                val rel = file.relativeTo(root).path
+                // EB26: invariantSeparatorsPath, not `path`. `java.io.File.path` uses the
+                // PLATFORM separator, so on Windows this produced `datacontract\02_servers…`
+                // while KNOWN_DIVERGENCES is keyed with forward slashes. The lookup missed, the
+                // recorded exception never applied, and the suite failed on a fixture that is
+                // documented as divergent — reported against PR #11 by a Windows contributor.
+                val rel = file.relativeTo(root).invariantSeparatorsPath
                 val parsed = runCatching {
                     @Suppress("UNCHECKED_CAST")
                     yaml.readValue(file, Map::class.java) as Map<String, Any?>
@@ -321,6 +326,21 @@ class ConformanceStrategyParityTest {
             check(out.size >= MIN_FIXTURES) {
                 "only ${out.size} fixtures loaded from $root, expected at least $MIN_FIXTURES — " +
                     "the corpus is missing, moved, or the loader stopped understanding it"
+            }
+
+            // EB26: a KNOWN_DIVERGENCES key that matches no discovered fixture is silently inert
+            // — the entry simply never applies and nothing says so. That is how the Windows
+            // separator bug presented: the key was fine, the discovered path was not, and the
+            // only symptom was a confusing "strategies differ" failure on a fixture already
+            // recorded as divergent. It is also how a typo or a renamed fixture would hide.
+            // Checked here rather than per-test so it fails once, with the whole picture.
+            val discovered = out.mapTo(mutableSetOf()) { it.path } + SKIP_REASONS.keys
+            val orphaned = KNOWN_DIVERGENCES.keys - discovered
+            check(orphaned.isEmpty()) {
+                "KNOWN_DIVERGENCES names ${orphaned.size} fixture(s) that discovery did not " +
+                    "produce: ${orphaned.sorted()}. Either the fixture was renamed or removed and " +
+                    "the entry is stale, or the paths disagree about separators — discovery emits " +
+                    "forward slashes via invariantSeparatorsPath on every platform."
             }
             return out
         }
