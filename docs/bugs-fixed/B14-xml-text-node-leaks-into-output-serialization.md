@@ -342,7 +342,7 @@ There is **no established YAML-specific convention**. Tools follow the same conv
 | `writeAttributes` parameter added | **Done** | `JSONSerializer` + `YAMLSerializer.SerializeOptions` |
 | `writeAttributes=false` default (leaf attrs dropped) | **Done** | `isXmlTextNode()` in both serializers |
 | `writeAttributes=true` preserves leaf attrs | **Done** | `isXmlTextNode()` checks attributes when enabled |
-| Wire `writeAttributes` to `output` declaration syntax | **Pending** | Parser + TransformCommand |
+| Wire `writeAttributes` to `output` declaration syntax | **Done** | Parser + TransformCommand — `output json { writeAttributes: true }` parses and reaches the serializer. This row said **Pending** long after it shipped, and that stale status caused a wrong answer to be posted on GitHub issue #10 (2026-11-30): a reporter was told the option was unreachable. |
 | Conformance tests for `writeAttributes=true` mode | **Pending** | Conformance suite |
 | Conformance tests for default mode | **Done** | 4 passthrough tests (with/without attributes, JSON/YAML) |
 
