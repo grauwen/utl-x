@@ -205,8 +205,41 @@ silently never apply.
 6. **Then** editions are a Gradle concern only: which `formats/*` a distribution depends on.
    No per-edition code, one native image per edition, language unchanged.
 
-**Explicitly not in scope:** runtime drop-in plug-ins (impossible under native-image), and any
-language-level variant. `%utlx` versioning stays one axis.
+### Runtime drop-ins: viable for utlxd and utlxe, not for the native CLI
+
+An earlier draft of this document ruled out runtime drop-in formats outright "because
+native-image is closed-world". **That was too broad.** Only one artifact is native-compiled:
+
+| artifact | built as | format set resolved |
+|---|---|---|
+| `utlx` (CLI) | **GraalVM native** — `modules/cli/build.gradle.kts:119-146`, the only `graalvmNative` block | **build time only.** Closed world; a jar dropped beside the binary can never be seen. |
+| `utlxd` (daemon) | JVM | **runtime is possible.** Long-running, design-time, serves the IDE — drop in a codec and the IDE offers the format without a rebuild. |
+| `utlxe` (engine) | JVM | runtime possible; build-time (container image) is the natural fit for production. |
+
+So the same `FormatCodec` + `META-INF/services` design serves both modes without branching:
+`ServiceLoader` is resolved by GraalVM during the native build, and by the JVM from the
+classpath at startup. Adding a `URLClassLoader` over a plugins directory gives `utlxd` genuine
+drop-ins on top of that — a strictly additive step, worth doing *after* the seam exists.
+
+This is the better shape, and it maps onto how the three artifacts are actually used: the native
+CLI wants lean and fast with a fixed set; the daemon wants breadth at design time; the engine
+wants whatever the deployment chose. It also matters for **Guard**, whose formats will arrive
+through the JVM artifacts.
+
+Three conditions on it, none blocking:
+
+1. **Refuse runtime loading in locked mode.** The engine already has
+   **EF09 Production Locked Mode** (`engine/UtlxEngine.kt:34` `isLocked`, enforced across
+   `admin/AdminEndpoint.kt`). Loading third-party code into a locked production engine must be
+   refused by the same switch — the precedent and the mechanism both exist.
+2. **Declare an ABI version on the codec interface.** A codec compiled against a different
+   `modules:core` must be rejected with a clear message rather than failing at first use.
+3. **Expect the asymmetry to become user-visible.** A script that works in the IDE may fail on
+   the native CLI. That is the portability cost, and it is why the error must name both the
+   format and the distribution: `format 'xlsx' is not available in this build`.
+
+**Still explicitly out of scope:** any language-level variant. `%utlx` versioning stays one
+axis, and the grammar does not differ between editions — only which codecs are present.
 
 ### Phase 3 — PR #11 disposition
 
