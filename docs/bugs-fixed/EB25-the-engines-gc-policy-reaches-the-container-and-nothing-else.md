@@ -43,6 +43,31 @@ behaves differently on a laptop and a build agent, and a local run cannot reprod
 behaviour the engine is designed around (`ch12-operations.typ` documents rejection above 92% of a
 3 GB heap — unreachable at 24 GB).
 
+### The flags were always *passable* — nothing applied them
+
+Worth separating, because it narrows what the defect is. A bare `java -jar` could always be given
+the policy; three mechanisms work and always did:
+
+| mechanism | plain `java -jar` |
+|---|---|
+| flags on the command line | works |
+| `JDK_JAVA_OPTIONS` (JDK 9+) | honoured — the launcher prints `NOTE: Picked up JDK_JAVA_OPTIONS: …` |
+| `JAVA_TOOL_OPTIONS` / `_JAVA_OPTIONS` | honoured |
+| **`JAVA_OPTS`** | **silently ignored** |
+
+So the defect is not "the flags cannot be applied" but "**nothing applies them unless you already
+know to**" — and the engine is tuned on the assumption that they are.
+
+The last row is the trap. `JAVA_OPTS` is not a JVM variable; it is a wrapper-script convention,
+which `Dockerfile.engine` honours by expanding it in its `ENTRYPOINT`. But
+`appendix-b-config-reference.typ` documents `JAVA_OPTS` as *the* way to pass JVM options — so a
+reader who sets it and then runs `java -jar` directly gets no flags and no warning. Measured: zero
+`-X` options in effect. That is worse than an absent default, because the override appears to be
+available and is not.
+
+The launchers close this by expanding `JAVA_OPTS` themselves, exactly as the Dockerfile does — so
+the documented variable now means the same thing on both paths.
+
 ## Cause
 
 **The container path is right.** `deploy/docker/Dockerfile.engine` implements the book exactly:
