@@ -28,17 +28,17 @@ Think of it as:
 
 ### Is UTL-X production-ready?
 
-**Current status:** Alpha (v0.1.0)
+**Current status:** 1.4.5
 
-- ✅ Core language features work
-- ✅ XML and JSON support
-- ⚠️ Missing features: CSV, YAML, some stdlib functions
-- ⚠️ Not yet optimized for production workloads
+- ✅ Core language, the Universal Data Model and USDL — stable
+- ✅ Tier 1 data formats — XML, JSON, CSV, YAML, OData
+- ✅ Tier 2 schema formats — XSD, JSON Schema, Avro, Protobuf, OSCH, TSCH
+- ✅ `utlx` CLI — stable, with 650+ standard library functions
+- ✅ `utlxe` engine — released, and what the Azure Marketplace offering runs
+- 🚧 JavaScript and WASM runtimes, and the IDE extension — in development
 
-**Recommendation:** 
-- Use for **prototypes** and **internal tools**
-- Wait for v1.0 for **production systems**
-- Follow the [roadmap](roadmap.md) for timeline
+The per-component list in the [README](../../README.md#stability) is the authority; this answer
+summarises it.
 
 ### Is UTL-X free?
 
@@ -116,14 +116,14 @@ cd utl-x
 
 ### What formats does UTL-X support?
 
-**Currently (v0.1.0):**
-- ✅ XML (input and output)
-- ✅ JSON (input and output)
+**Tier 1 — data formats** (input and output):
+- ✅ XML, JSON, CSV, YAML, OData
 
-**Coming soon:**
-- 🚧 CSV (in development)
-- 🚧 YAML (planned)
-- 🔌 Custom formats (plugin API)
+**Tier 2 — schema and metadata formats:**
+- ✅ XSD, JSON Schema (JSCH), Avro, Protobuf, OSCH (OData/EDMX), TSCH (Table Schema)
+
+A transformation never names its input format in its logic, so any Tier 1 format can be read and
+written in any combination — `utlx` auto-detects on input and you choose the output.
 
 ### Can I transform XML to JSON?
 
@@ -374,18 +374,18 @@ See [Custom Formats](../formats/custom-formats.md) for details.
 
 ### What about performance?
 
-**Current (v0.1.0):**
-- Functional but not optimized
-- Suitable for development/testing
-- ~10-50ms per transformation
+Depends which executable, and the difference is large enough to matter when you measure.
 
-**Future (v1.0.0):**
-- Compile-time optimization
-- Lazy evaluation
-- Streaming where possible
-- Target: ~1-5ms per transformation
+- **`utlxe` engine** — the production runtime. Sustained message processing is in the low
+  single-digit milliseconds per message; it runs generational ZGC specifically so garbage
+  collection does not stall in-flight transformations the way a 50–200 ms G1 pause would.
+- **`utlx` CLI** — dominated by startup, not transformation. The JVM jar starts in roughly 200 ms;
+  the GraalVM native binary in roughly 15 ms. For scripting and CI, use the native binary.
+- **Memory** is the constraint to plan for rather than CPU: a document expands about 5–20× in
+  memory depending on format, so size for your largest message.
 
-See Performance *(design notes — development branch)* for details.
+Figures are indicative and depend on document size, shape and host — measure your own workload
+rather than relying on a number in an FAQ.
 
 ---
 
@@ -444,18 +444,16 @@ See Performance *(design notes — development branch)* for details.
 
 ### Can I use UTL-X in production?
 
-**Current recommendation (v0.1.0 Alpha):**
-- ✅ Internal tools
-- ✅ Prototypes
-- ✅ Development environments
-- ⚠️ NOT for critical production systems yet
+Yes. The `utlxe` engine is the production runtime, and it is what the Azure Marketplace
+offering deploys — see the engine's own documentation for sizing, heap backpressure and monitoring.
 
-**Wait for v1.0 (Stable) for:**
-- Production APIs
-- Mission-critical systems
-- High-volume workloads
+Two things worth knowing before you do:
 
-Track progress: [Roadmap](roadmap.md)
+- **Pick the deployment shape deliberately.** Container (Docker or Azure Container Apps) is the
+  supported production path; the CLI is for development, scripting and CI.
+- **Message size is bounded by heap.** A document expands roughly 5–20× in memory depending on
+  format, and the engine rejects work above a configurable high-water mark rather than failing
+  unpredictably. Size the container for your largest message, not your average one.
 
 ### How do I contribute?
 
