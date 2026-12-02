@@ -28,6 +28,7 @@ import com.glomidco.utlx.core.parser.ParseResult
 import com.glomidco.utlx.core.types.TypeChecker
 import com.glomidco.utlx.core.types.TypeCheckResult
 import com.glomidco.utlx.core.interpreter.Interpreter
+import com.glomidco.utlx.core.interpreter.RuntimeError
 import com.glomidco.utlx.daemon.state.StateManager
 import com.glomidco.utlx.daemon.schema.OutputSchemaInferenceService
 import com.glomidco.utlx.daemon.schema.InferenceResult
@@ -490,6 +491,25 @@ class RestApiServer(
                                 executionTimeMs = System.currentTimeMillis() - startExec
                             )
                         )
+                    } catch (e: RuntimeError) {
+                        // IB10: a runtime error is the SCRIPT's fault, not the server's --
+                        // "Undefined variable: enterprise-order" means the author named an input
+                        // that was not supplied. RuntimeError extends Exception, so before this
+                        // branch existed it fell through to the generic catch below and produced
+                        // an ERROR-level stack trace plus HTTP 500 for what is a typo.
+                        //
+                        // `toString()` is used deliberately over `message`: RuntimeError carries a
+                        // Location and formats itself as "Runtime error at 5:12: <message>", which
+                        // is what lets the IDE point the author at the line.
+                        logger.info("Script error in {}: {}", "execute", e.toString())
+                        call.respond(
+                            HttpStatusCode.BadRequest,
+                            ExecutionResponse(
+                                success = false,
+                                error = e.toString(),
+                                executionTimeMs = System.currentTimeMillis() - startExec
+                            )
+                        )
                     } catch (e: Exception) {
                         logger.error("Execution error", e)
                         call.respond(
@@ -604,6 +624,25 @@ class RestApiServer(
                             ExecutionResponse(
                                 success = false,
                                 error = e.message ?: "Transformation failed",
+                                executionTimeMs = System.currentTimeMillis() - startExec
+                            )
+                        )
+                    } catch (e: RuntimeError) {
+                        // IB10: a runtime error is the SCRIPT's fault, not the server's --
+                        // "Undefined variable: enterprise-order" means the author named an input
+                        // that was not supplied. RuntimeError extends Exception, so before this
+                        // branch existed it fell through to the generic catch below and produced
+                        // an ERROR-level stack trace plus HTTP 500 for what is a typo.
+                        //
+                        // `toString()` is used deliberately over `message`: RuntimeError carries a
+                        // Location and formats itself as "Runtime error at 5:12: <message>", which
+                        // is what lets the IDE point the author at the line.
+                        logger.info("Script error in {}: {}", "execute-multipart", e.toString())
+                        call.respond(
+                            HttpStatusCode.BadRequest,
+                            ExecutionResponse(
+                                success = false,
+                                error = e.toString(),
                                 executionTimeMs = System.currentTimeMillis() - startExec
                             )
                         )
