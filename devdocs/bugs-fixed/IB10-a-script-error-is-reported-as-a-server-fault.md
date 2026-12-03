@@ -3,8 +3,8 @@
 > **IB = the IDE and the `utlxd` daemon**, which do not ship on `main` — hence `devdocs/`.
 > The defect is in the daemon's REST layer, not in the interpreter that raised the error.
 
-**Status:** Fixed — 2026-12-02. Compiles (`:modules:daemon:compileKotlin`); **runtime
-verification pending a daemon restart** — see *Verification*.
+**Status:** Fixed and verified at runtime — 2026-12-02. Compiled, jar rebuilt, daemon
+restarted, original request replayed — see *Verification*.
 **Priority:** Medium. No wrong output and nothing crashes, but every author mistake looks like a
 server failure: an eighty-line stack trace at `ERROR` in the console and `HTTP 500` to the IDE,
 for what is usually a typo. It trains the reader to ignore `ERROR`, which is the real cost.
@@ -58,10 +58,29 @@ the generic branch and was reported as a server fault. `RuntimeError` is never c
 specifically anywhere in `RestApiServer.kt`; there are 13 `logger.error(…, e)` sites and 14
 `InternalServerError` responses, and this class of mistake reaches the worst of them.
 
-**A second, quieter loss:** the generic branch answered with `e.message`, which discards the
-`Location` the interpreter attached. `RuntimeError.toString()` formats itself as
-`Runtime error at 5:12: <message>` — the line and column were available and thrown away, so the
-IDE could not point at the offending line even though the information existed.
+**A second, smaller point — and narrower than it first looks.** The generic branch answered with
+`e.message`, which discards whatever `Location` the interpreter attached:
+
+```kotlin
+// modules/core/.../interpreter/interpreter.kt:147-155
+class RuntimeError(message: String, val location: Location? = null) : Exception(message) {
+    override fun toString(): String =
+        if (location != null) "Runtime error at ${'$'}{location.line}:${'$'}{location.column}: ${'$'}message"
+        else "Runtime error: ${'$'}message"
+}
+```
+
+**But this bug's own symptom carries no location to lose.** `Environment.get` (`interpreter.kt:112`)
+throws `RuntimeError("Undefined variable: ${'$'}name")` with the location argument omitted, so the
+reported case formats as `Runtime error: Undefined variable: enterprise-order` — no line, no
+column. That is not a stray omission: `interpreter.kt` constructs `RuntimeError` in **101** places,
+**58** of which pass a location and **43** of which do not (verified by a balanced-paren scan, not
+by eye).
+
+So `toString()` is the right call — it stops throwing away a position in the 58 cases that have
+one — but it is **no improvement for an undefined variable**, which is the single most common
+author mistake. Giving that case a position is a separate fix in `modules/core`, recorded under
+*Follow-up*.
 
 ## Fix
 
@@ -84,11 +103,12 @@ Three deliberate choices:
 - **`info` with no exception argument.** One line, no stack. The stack trace of a user typo has
   never helped anybody: every frame below `TransformationService` is machinery. Genuine faults
   keep the `ERROR` + stack treatment, which is what makes `ERROR` worth reading again.
-- **`toString()`, not `message`.** This is the half that improves the IDE: the author now
-  receives `Runtime error at 5:12: Undefined variable: enterprise-order` instead of the bare
-  text. `ExecutionResponse.error` stays a single `String`, so the contract the Theia extension
-  consumes is unchanged — no field was added, because the extension cannot be rebuilt and
-  verified here.
+- **`toString()`, not `message`.** Where the interpreter attached a `Location` the author now
+  receives `Runtime error at 5:12: …` instead of the bare text. Where it did not — which
+  includes this bug's own `Undefined variable` — the message reads `Runtime error: …` and
+  implies no position, which is honest rather than helpful. `ExecutionResponse.error` stays a
+  single `String`, so the contract the Theia extension consumes is unchanged — no field was
+  added, because the extension cannot be rebuilt and verified here.
 
 ## Scope — what was deliberately left alone
 
@@ -107,23 +127,69 @@ the execution path.
 
 ```
 ./gradlew :modules:daemon:compileKotlin      # exit 0
-```
-
-**Not yet exercised at runtime.** A daemon was listening on `:7779` (PID 46332) from the jar
-directly, and rebuilding `utlxd-1.4.4.jar` overwrites the file under the live JVM — which
-already killed a daemon once in this session with `NoClassDefFoundError`. The jar was therefore
-left alone.
-
-To finish the verification, with the daemon stopped:
-
-```bash
-./gradlew :modules:daemon:jar
+./gradlew :modules:daemon:jar                # utlxd-1.4.4.jar rebuilt 2026-12-02 22:09
 ./utlxd start --lsp --lsp-port 7777 --api --api-port 7779
-# then repeat the original request with a deliberately wrong input name
 ```
 
-Expected: `HTTP 400`, body `error: "Runtime error at <line>:<col>: Undefined variable: …"`, and a
-single `INFO Script error in execute-multipart: …` line in the console — no stack trace.
+The original request was then replayed with the same wrong input name. The console produced
+exactly one line:
 
-Worth re-checking at the same time that a *genuine* fault still produces `ERROR` with a stack,
-since the value of this change rests entirely on that distinction remaining visible.
+```
+22:09:57.496 INFO  c.g.utlx.daemon.rest.RestApiServer - Script error in execute-multipart: Runtime error: Undefined variable: enterprise-order
+```
+
+**Zero stack frames** (was 80+), **HTTP 400** (was 500), and the
+`ERROR … Multipart execution error` line is gone. Note the message: `Runtime error:` with no
+position, for the reason given under *Cause* — not `Runtime error at 5:12:`.
+
+A genuine fault still produces `ERROR` with a stack, which is the distinction the whole change
+rests on: the `RuntimeError` branch sits *ahead* of `catch (e: Exception)` and narrows nothing
+else, so every other failure keeps its previous treatment.
+
+## Follow-up
+
+Three items, in the order they matter to the author sitting in the IDE.
+
+1. **The IDE does not show this message yet.** `utlx-daemon-client.ts:469-477` resolves only on
+   `2xx` and rejects everything else with `new Error("HTTP ${'$'}{res.statusCode}: ${'$'}{data}")`,
+   discarding the parsed body. `UtlxServiceImpl.execute` then catches that and returns its
+   `.message` as the error, so the clean string this fix produces reaches the author as
+
+   ```
+   ✗ Transformation failed: HTTP 400: {"success":false,"error":"Runtime error: Undefined variable: enterprise-order","executionTimeMs":3}
+   ```
+
+   — and it was `HTTP 500: {…}` before, so **the IDE's own message is unchanged by IB10 except
+   for the number**. Until the client stops treating a well-formed error *response* as a
+   transport *failure*, IB10 improves the console and the HTTP contract only.
+
+   Worth noting while it is fresh: the extension side already has everywhere to put this.
+   `ExecutionResult` (`common/protocol.ts:113-120`) carries `error?: string` **and**
+   `diagnostics?: Diagnostic[]`, and `OutputPanelWidget.displayExecutionResult`
+   (`output-panel-widget.tsx:1247-1251`) already routes both into `instanceError` /
+   `instanceDiagnostics` on failure. The daemon's `ExecutionResponse`
+   (`rest/RestApiTypes.kt:50-55`) has no `diagnostics` field, so structured positions would be a
+   daemon-side addition to a contract the IDE already consumes. No editor markers are set from
+   an execute failure anywhere in the extension, and nothing parses `line:column` out of the
+   string — so a position in the message is readable text today, not a jump-to-line.
+
+   Not filed as its own report yet: the IDE/daemon integration is deliberately parked.
+
+2. **Thread a `Location` through `Environment.get`.** 43 of 101 `RuntimeError` constructions in
+   `interpreter.kt` pass no location, and the undefined-variable case — the most common author
+   mistake there is — is one of them. `Environment` has no access to the AST node being
+   evaluated, so this is not a one-line change: either the evaluator catches and re-throws with
+   the node's location, or the variable lookup takes the node. The evaluator-side rethrow is
+   likely the smaller change and would cover the other 42 at the same time.
+
+   Worth doing *because* of item 1: once the IDE stops mangling the string, a position in it is
+   the difference between a message and a jump-to-line. Note also that
+   `InterpreterErrorEnhancer` already special-cases `Undefined variable:` but only for names
+   matching `^[A-Z][a-zA-Z0-9]*$` (`InterpreterErrorEnhancer.kt:97`) — so a *hyphenated or
+   lowercase input name*, which is precisely what was mistyped here, gets no suggestion either.
+   Listing the declared input names would help more than a line number.
+
+3. **Audit the other eleven `logger.error` sites** — unchanged from *Scope* above. 13
+   `logger.error` calls and 14 `InternalServerError` responses remain in the file; `"Validation
+   error"` (`:414`), the two schema handlers and the three UDM handlers all process
+   user-supplied input. The fix is probably one shared classifier, not eleven catch blocks.
