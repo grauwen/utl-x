@@ -24,6 +24,8 @@ import com.glomidco.utlx.daemon.mcp.*
 import com.glomidco.utlx.daemon.rest.BundleWorkspace
 import com.glomidco.utlx.daemon.session.SessionManager
 import org.slf4j.LoggerFactory
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.LoggerContext
 import java.io.File
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
@@ -45,6 +47,14 @@ object StartCommand {
         return try {
             // Parse command-line arguments
             val options = parseArguments(args)
+
+            // IB11: apply --log-level. Read straight from the parsed options, not from
+            // config.logging.level: DaemonConfig.load() discards its cliOverrides (:37-41,
+            // `config = DaemonConfig()`), so that field is always the "INFO" default. Every
+            // option that works today is read from this map at its use site; this one was the
+            // exception, which is why the flag did nothing. Applied first so the level covers
+            // startup as well as request handling.
+            applyLogLevelFrom(options)
 
             // IF06: die-with-parent watchdog. Opt-in — only when the spawning IDE
             // passes --parent-pid. Started before the (blocking) daemon so it is
@@ -454,7 +464,7 @@ object StartCommand {
     /**
      * Parse command-line arguments
      */
-    private fun parseArguments(args: Array<String>): Map<String, Any> {
+    internal fun parseArguments(args: Array<String>): Map<String, Any> {
         val options = mutableMapOf<String, Any>()
         var i = 0
 
@@ -524,6 +534,59 @@ object StartCommand {
     }
 
     /**
+     * IB11: set the root logger level from --log-level.
+     *
+     * The two packages are one logger, not two: slf4j is the facade this code logs *through*
+     * (`LoggerFactory`, and every `logger.info` in the daemon), logback-classic is the
+     * implementation bound at runtime (build.gradle.kts:51-52). The facade has no setLevel by
+     * design -- it cannot assume a backend has levels at all -- so changing one means reaching
+     * through it: `getILoggerFactory()` hands back slf4j's `ILoggerFactory`, which here *is*
+     * logback's `LoggerContext`. Hence `Level` and `LoggerContext` from logback, and hence the
+     * guarded cast below.
+     *
+     * The configuration being overridden is modules/core/src/main/resources/logback.xml, whose
+     * root is a hardcoded INFO. Levels are mutable at runtime, so applying this after the
+     * loggers already exist is correct.
+     *
+     * The cast is guarded rather than assumed: if slf4j is ever bound to a different backend
+     * the flag degrades to a warning instead of taking the daemon down on startup.
+     *
+     * `internal` rather than private so IB11LogLevelTest can exercise it without starting a
+     * daemon -- the only reason it is not private.
+     */
+    /**
+     * IB11: the options-map half of the fix, separated only so IB11LogLevelTest can drive it
+     * from real argv -- the broken link was the key `logging.level` having no consumer, and a
+     * test that calls applyLogLevel() directly would not have caught that.
+     */
+    internal fun applyLogLevelFrom(options: Map<String, Any>) {
+        (options["logging.level"] as? String)?.let { applyLogLevel(it) }
+    }
+
+    internal fun applyLogLevel(requested: String) {
+        val level: Level? = Level.toLevel(requested.uppercase(), null)
+        if (level == null) {
+            System.err.println(
+                "Warning: --log-level '$requested' is not a recognised level " +
+                    "(DEBUG|INFO|WARN|ERROR); keeping INFO"
+            )
+            return
+        }
+
+        val factory = LoggerFactory.getILoggerFactory()
+        if (factory is LoggerContext) {
+            // org.slf4j.Logger spelled out: importing it would collide with
+            // ch.qos.logback.classic.Logger, which this file does not otherwise need.
+            factory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME).level = level
+            logger.debug("Root log level set to {} by --log-level", level)
+        } else {
+            System.err.println(
+                "Warning: --log-level is not supported with ${factory::class.java.name}"
+            )
+        }
+    }
+
+    /**
      * Print help message
      */
     private fun printHelp() {
@@ -545,7 +608,7 @@ object StartCommand {
             |                          Overrides UTLX_WORKSPACE / -Dutlx.workspace. Without any
             |                          of these, /api/bundle/* answers 503 (never defaults to cwd).
             |  --log-level LEVEL       Logging level: DEBUG|INFO|WARN|ERROR (default: INFO)
-            |  --config PATH           Configuration file path
+            |  --config PATH           Accepted and ignored: no configuration file is read yet
             |  --help, -h              Show this help message
             |
             |Transport Details:
@@ -591,9 +654,12 @@ object StartCommand {
             |
             |Configuration Precedence:
             |  1. Command-line arguments (highest)
-            |  2. Environment variables (UTLXD_*)
-            |  3. Configuration file (~/.utlx/config.yaml)
-            |  4. Built-in defaults (lowest)
+            |  2. Built-in defaults (lowest)
+            |
+            |  There is no configuration-file layer and no UTLXD_* variables. Two environment
+            |  variables are honoured, both documented with their flags above:
+            |    UTLX_WORKSPACE      bundle/config store (see --workspace)
+            |    UTLX_PARSE_PROFILE  parse profile selection
         """.trimMargin())
     }
 }
