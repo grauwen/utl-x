@@ -1,3 +1,24 @@
+// UDMLang -- a grammar for the textual UDM representation.
+//
+// STATUS: SPECIFICATION ONLY. This grammar is NOT built and NOT used at runtime.
+//
+// B75 (2026-12-04): the `antlr` Gradle plugin was removed from modules/core. It had never
+// generated anything -- this file sits under src/main/antlr4 (the Maven layout) while the
+// plugin reads src/main/antlr, so generateGrammarSource was permanently NO-SOURCE -- and no
+// source file in the repository references a generated parser or imports org.antlr. Keeping the
+// plugin cost 14.70 MB of unreachable third-party code (ICU4J, the ANTLR tool, ST4, treelayout)
+// in every jar, because the plugin places the generator on the runtime classpath.
+//
+// What actually parses the UDM text format is hand-written Kotlin:
+//     modules/core/src/main/kotlin/com/glomidco/utlx/core/udm/UDMLanguageParser.kt
+// and its counterpart UDMLanguageSerializer.kt. Those are the implementation; this file is a
+// second description of the same language with no test tying the two together, so treat it as
+// documentation that can drift -- verify against UDMLanguageParser.kt before trusting it.
+//
+// If this grammar is ever made load-bearing, it must move to src/main/antlr/ (Gradle's layout),
+// the generated parser must be used in place of the hand-written one, and a round-trip test
+// must hold the two to the same answers. Until then, changes here change nothing but the docs.
+
 grammar UDMLang;
 
 @header {
