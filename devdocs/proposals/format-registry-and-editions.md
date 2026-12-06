@@ -66,7 +66,9 @@ So "it makes the core bigger" is not the real objection. The weight lands in the
 **Consequence:** removing a format from the build is a **compile error**, not a degraded
 feature. Nothing can express "this distribution lacks xlsx". That absence is the seam.
 
-**Complication:** `stdlib/build.gradle.kts:17-25` depends on **10 of 11 formats**, so formats
+**Complication:** `stdlib/build.gradle.kts:17-25` depends on **9 of the 11 formats** (corrected
+2026-12-04: lines 17-25 are nine entries — all 5 Tier-1 plus avro, xsd, jsch, protobuf; `tsch`
+and `osch` are absent because stdlib has no Table Schema or EDMX functions to call), so formats
 are not a leaf layer. This is the part that makes the seam real work rather than an afternoon.
 
 ### No variant machinery exists; the project already decided against two binaries
@@ -120,10 +122,17 @@ cli-1.4.4.jar    36.3 MB      utlxe-1.4.4.jar  63.1 MB      utlxd-1.4.4.jar  46.
 ICU4J (com/ibm)  12.9 MB compressed / 30.7 MB uncompressed — in EVERY artifact
 ```
 
-ICU4J is the **largest single dependency in the tree**. It arrives from one line,
-`stdlib/build.gradle.kts:41` `implementation("org.apache.santuario:xmlsec:3.0.3")`
-(`// Apache XML Security for C14N`), and serves exactly two function families:
-`stdlib/.../crypto/XMLDSigFunctions.kt` and `stdlib/.../xml/XMLCanonicalizationFunctions.kt`.
+ICU4J is the **largest single dependency in the tree**.
+
+> **Corrected 2026-12-04.** This paragraph previously attributed ICU4J to
+> `stdlib/build.gradle.kts:41` (`org.apache.santuario:xmlsec:3.0.3`). That was wrong. xmlsec-3.0.3
+> contains **zero** references to `com.ibm.icu`, and no UTL-X source does either. ICU4J arrives
+> from **`org.antlr:antlr4:4.13.1`** via `modules/core`: Gradle's `antlr` plugin puts the
+> *generator tool* on the runtime classpath, and the tool uses ICU for Unicode property escapes.
+> Together with ST4, treelayout and the tool itself that is **14.43 MB compressed — 24% of the
+> engine jar — none of it reachable at runtime**. `antlr4-runtime`, the part the generated UDM
+> parser needs, is 0.27 MB and references ICU nowhere. The fix is one exclusion in
+> `modules/core/build.gradle.kts`, not a packaging decision. Santuario itself is 0.73 MB.
 
 **8 of 11 formats pull zero third-party code.** Only yaml (snakeyaml), avro and protobuf have
 dependencies, and protobuf is free at the engine because stdio-proto already ships it. POI is
@@ -184,6 +193,12 @@ matches a discovered fixture path — a key that matches nothing should fail lou
 silently never apply.
 
 ### Phase 2 — the format registry seam
+
+> **The executable plan for this phase is**
+> [`devdocs/plans/format-registry-seam-plan.md`](../plans/format-registry-seam-plan.md)
+> (2026-12-04) — the contract, the step order, the gates, and five facts measured since
+> this document was written (notably: ten files import a format class, `modules/engine`
+> imports none, and the cross-format dependencies are test-only).
 
 **Goal:** adding a format touches no existing dispatch site; omitting one is a runtime message.
 
