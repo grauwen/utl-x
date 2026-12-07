@@ -9,6 +9,7 @@ Source for the UTL-X book series. **One directory per book**; sources are [Typst
 | `engine-azure/`   | *UTLXe on Azure*                    | active |
 | `engine-gcp/`   | *UTLXe on GCP* (future)             | planned |
 | `engine-aws/`   | *UTLXe on AWS* (future)             | planned |
+| `extending/`    | *UTL-X — Adding Formats and Functions* (future) | planned |
 | `cookbook/`     | *UTL-X Cookbook* (future)           | planned |
 | `_shared/`      | shared Typst templates / styles / diagrams | scaffold |
 

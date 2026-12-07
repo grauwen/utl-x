@@ -2,7 +2,13 @@ plugins {
     kotlin("jvm") version "1.9.21"
     `java-library`
     `maven-publish`
-    antlr
+    // B75: the `antlr` plugin was removed. It generated nothing -- UDMLang.g4 lives under
+    // src/main/antlr4 (the Maven layout) while the plugin reads src/main/antlr, so
+    // generateGrammarSource was permanently NO-SOURCE -- and nothing in the codebase imports
+    // org.antlr. Its only real effect was to put the ANTLR *generator* on every runtime
+    // classpath, which shipped 14.70 MB of unreachable code (ICU4J, the tool, ST4, treelayout)
+    // in cli, utlxe and utlxd alike. The grammar is kept as a specification; see the note at
+    // the top of UDMLang.g4.
 }
 
 group = "com.glomidco.utlx"
@@ -14,10 +20,6 @@ dependencies {
     // Kotlin standard library
     implementation(kotlin("stdlib"))
     implementation(kotlin("reflect"))
-
-    // ANTLR
-    antlr("org.antlr:antlr4:4.13.1")
-    implementation("org.antlr:antlr4-runtime:4.13.1")
 
     // Logging
     implementation("org.slf4j:slf4j-api:2.0.9")
@@ -35,32 +37,6 @@ tasks.test {
     useJUnitPlatform()
 }
 
-// Configure ANTLR
-tasks.generateGrammarSource {
-    maxHeapSize = "64m"
-    arguments = arguments + listOf("-visitor", "-long-messages")
-    outputDirectory = file("${project.buildDir}/generated-src/antlr/main/com/glomidco/utlx/core/udm/parser")
-}
-
-// Ensure generated sources are included
-sourceSets {
-    main {
-        java {
-            srcDir("${project.buildDir}/generated-src/antlr/main")
-        }
-    }
-}
-
-// Ensure Java compilation happens after ANTLR generation
-tasks.named("compileJava") {
-    dependsOn("generateGrammarSource")
-}
-
-// Ensure test Kotlin compilation depends on test ANTLR generation
-tasks.named("compileTestKotlin") {
-    dependsOn("generateTestGrammarSource")
-}
-
 kotlin {
     jvmToolchain(17)
 }
@@ -68,11 +44,6 @@ kotlin {
 java {
     withSourcesJar()
     withJavadocJar()
-}
-
-// Ensure sourcesJar depends on ANTLR generation (must come after java block)
-tasks.named("sourcesJar") {
-    dependsOn("generateGrammarSource")
 }
 
 publishing {

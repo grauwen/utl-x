@@ -233,7 +233,14 @@ If `stdlib-templates` doesn't exist yet, this is a good reason to create it — 
 implementation("org.antlr:ST4:4.3.4")
 ```
 
-ST4 has one transitive dependency: `antlr-runtime` (~180 KB). If ANTLR is already in use for UTL-X grammar parsing, this may already be present.
+ST4 has one transitive dependency: `antlr-runtime` (~180 KB).
+
+> **Corrected 2026-12-04 (B75).** An earlier version of this line read "if ANTLR is already in
+> use for UTL-X grammar parsing, this may already be present". ANTLR was **never** used for
+> parsing — both the UTL-X parser and the UDM text parser are hand-written — and the ANTLR
+> toolchain that *was* on the classpath has been removed, because it shipped 14.70 MB of
+> unreachable code in every jar. So F17 must budget `antlr-runtime` (and ST4 itself) as a **new**
+> dependency, not a free one.
 
 ### Architecture
 
