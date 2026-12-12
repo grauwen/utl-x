@@ -45,6 +45,44 @@ New paths `uat` does not have yet and should gain: `modules/engine/scripts/utlxe
 `utlxe`, `utlxe.bat`, `utlxe.ps1`, and four new reports under `docs/bugs-fixed/`
 (B75, CB15, EB25, EB26).
 
+## 1a. The README question, checked (2026-12-12)
+
+*"The one on uat came from main and has potentially moved back to development — check double."*
+Checked, and the assumption does not hold for `README.md`: **uat has the stalest edition of the
+three.**
+
+| | lines | retains of main's 404 non-blank lines | version it advertises |
+|---|---|---|---|
+| `main` | 678 | — | 1.3.1 |
+| `uat` | **601** | **72%** | **1.4.0** |
+| `development` | 736 | **97%** | 1.4.5 |
+
+`uat:README.md` is byte-identical to `development:README.md` *before* `71e172e9` — it is
+development's old edition, not main's. It still carries a 1.4.0 badge, "UTL-X version 1.4.0" and
+"**Current Version**: 1.4.0", which is neither where main is nor where the release is going.
+
+`71e172e9` did what its message claims: development keeps 395 of main's 404 lines and adds 55.
+The nine it drops are the *same constructs* with the version moved on — verified by counting them
+on both sides: version badge, `curl …/v1.3.1/…`, the release-tag line, the `# UTL-X CLI v1.3.1`
+banner and `Current Version` all appear in development too, at 1.4.5. **Nothing of main's was
+lost.** So porting `71e172e9` is not optional housekeeping: it is the only thing that stops uat
+carrying a 1.4.0 README into main.
+
+The same check across the other "main is the lead" documents:
+
+| file | main | uat | development | note |
+|---|---|---|---|---|
+| `docs/getting-started/installation.md` | 299 | **600** | 299 | uat has the bloated pre-restore edition; `6469d4dc` fixes it |
+| `docs/language-guide/overview.md` | 345 | **623** | 345 | development is **byte-identical to main**; porting makes uat match exactly |
+| `docs/comparison/vs-cel.md` | 250 | 250 | 250 | uat vs development differ on **one line**: the footer, `April 2026 — v1.0.1` → `November 2026 — v1.4.5` |
+| `docs/README.md` | **50** | 214 | 214 | uat and development are near-identical; note the PR replaces main's 50-line file with the 214-line one — deliberate, decided earlier |
+| `docs/community/faq.md` | absent | 685 | 683 | main does not carry it |
+| `QUICKSTART.md` | 170 | 170 | 220 | **uat == main here**, development diverges — and it is *outside this port* (unchanged since the port point). Decide separately |
+
+So: no file in the port set would push a *main* edition backwards. The one place where uat
+genuinely matches main and development does not is `QUICKSTART.md`, and that file is not being
+ported.
+
 ## 2. What must not cross, and why
 
 | left behind | why |
