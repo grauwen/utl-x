@@ -19,10 +19,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# CB14: was pinned to utlxe-1.4.0.jar, a path that stops existing at every version bump.
-# Resolve the newest built jar instead; UTLXE_JAR overrides.
-LIB_DIR="$PROJECT_ROOT/modules/engine/build/libs"
-ENGINE_JAR="${UTLXE_JAR:-$(ls -t "$LIB_DIR"/utlxe-*.jar 2>/dev/null | head -n 1)}"
+# CB15: resolve the newest jar; a pinned name dies at every bump.
+ENGINE_JAR="$(ls -t "$PROJECT_ROOT"/modules/engine/build/libs/utlxe-*.jar 2>/dev/null | head -n 1)"
+[ -n "$ENGINE_JAR" ] || { echo "no utlxe-*.jar — run ./gradlew :modules:engine:jar" >&2; exit 1; }
 BUNDLE="$SCRIPT_DIR"
 TEST_INPUT="$SCRIPT_DIR/transformations/enrich-order/test-input-envelope.json"
 
@@ -39,11 +38,11 @@ if [ "${1:-}" = "--interactive" ]; then
     echo "Send a JSON envelope with keys: order, customers, inventory"
     echo "Ctrl+D to stop."
     echo ""
-    (jq -c . "$TEST_INPUT"; cat) | java -jar "$ENGINE_JAR" --bundle "$BUNDLE" --port $PORT
+    (jq -c . "$TEST_INPUT"; cat) | java -jar "$ENGINE_JAR" --bundle "$BUNDLE" --admin-port $PORT
 else
     echo "Running order-enrichment example (3 inputs via envelope)..."
     echo ""
-    OUTPUT=$(jq -c . "$TEST_INPUT" | java -jar "$ENGINE_JAR" --bundle "$BUNDLE" --port $PORT 2>/dev/null)
+    OUTPUT=$(jq -c . "$TEST_INPUT" | java -jar "$ENGINE_JAR" --bundle "$BUNDLE" --admin-port $PORT 2>/dev/null)
     echo "$OUTPUT" | jq .
     echo ""
     echo "Done. To run interactively: $0 --interactive"

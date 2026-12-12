@@ -9,7 +9,7 @@ End-to-end transformation tests for the UTLXe production engine. Tests run again
 ./gradlew :modules:engine:jar
 
 # Run all tests (stdio-proto mode, default)
-export UTLXE_JAR_PATH=modules/engine/build/libs/utlxe-1.4.0.jar
+export UTLXE_JAR_PATH="$(ls -t modules/engine/build/libs/utlxe-*.jar | head -n 1)"
 python3 conformance-suite/utlxe/runners/engine-runner.py
 
 # Run specific category

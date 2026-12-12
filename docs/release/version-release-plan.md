@@ -62,7 +62,30 @@ ls modules/cli/build/libs modules/daemon/build/libs modules/engine/build/libs
 
 ---
 
-## Step 2: Source Code Version Constants
+## Step 2: Source Code Version Constants — ~~SUPERSEDED~~, nothing to do
+
+> **Replaced 2026-11-29. Text kept for the record; do not act on it.**
+>
+> Every surface now reads `Implementation-Version` from the jar manifest, which each module's
+> `tasks.jar` already stamps. **None of the six constants below still exists**, and three of the
+> six files (`modules/daemon/**`) are not on the release branch at all. The only remaining
+> mentions of a version in those files are comments recording this history.
+>
+> Fixed by [CB08](../bugs-fixed/CB08-cli-banner-reports-a-hardcoded-version.md) (the CLI banner),
+> [EB23](../bugs-fixed/EB23-utlxe-version-reports-a-build-two-releases-old.md) (`utlxe --version`
+> reporting a build two releases old) and
+> [CB14](../bugs-fixed/CB14-a-release-version-written-down-in-eleven-places.md) (the eleven
+> restatements). `scripts/check-no-pinned-versions.py` fails the build on a reintroduction, and
+> `modules/cli`'s `verifyVersionBanner` task asserts the CLI banner against the Gradle version on
+> every `:modules:cli:jar`.
+>
+> The LSP fixture named below was de-pinned by **CB15**: the handshake now asserts
+> `version: contains: ["1."]`, because the contract is that a version *is* reported, not which one.
+>
+> This step had been a per-release chore that was repeatedly "done" inconsistently — which is how
+> `utlxe --version` came to report 1.4.0 from a 1.4.4 jar.
+
+### Historical — the six constants this step used to require
 
 Six hard-coded constants, one per surface that reports its own version. All six must
 match the Gradle version, or `--version` lies:
@@ -139,20 +162,43 @@ docs/getting-started/installation.md
 The release download URLs this step used to list are not in the file; the JAR reference
 is version-agnostic as of 1.4.0. Nothing else to change here.
 
+### Mostly ~~SUPERSEDED~~ — three entries remain
+
+> **Replaced 2026-11-29 by [CB15](../bugs-fixed/CB15-the-pinned-jar-check-looked-in-three-directories-and-the-defect-lived-in-seven.md).**
+> Every `*-X.Y.Z.jar` reference below now resolves the jar or points at a wrapper, and the guard
+> covers these directories. A doc cannot read a manifest, so the fix was to stop naming a version
+> rather than to derive one.
+
 ```
-docs/cli/cli_quickstart.md            cli-X.Y.Z.jar (x4, one of them a Windows .bat example)
+docs/cli/cli_quickstart.md            cli-X.Y.Z.jar (x4)              [superseded — ./utlx]
+test-corpora/scripts/HARNESS.md       cli-X.Y.Z.jar                   [superseded — ./utlx]
+conformance-suite/CONFORMANCE-SUITES.md   utlxd-X.Y.Z.jar (x2)        [superseded — glob]
+conformance-suite/utlxe/README.md         utlxe-X.Y.Z.jar             [superseded — glob]
+conformance-suite/daemon-rest-api/README.md   utlxd-X.Y.Z.jar (x3)    [superseded]
+conformance-suite/mcp-server/README.md        utlxd-X.Y.Z.jar (x3)    [superseded]
+conformance-suite/lsp/README.md               version: "X.Y.Z"        [superseded — CB15, contains: ["1."]]
+wrappers/go/utlxclient/README.md          utlxe-X.Y.Z.jar             [superseded — resolved UTLXE_JAR_PATH]
+wrappers/dotnet/README.md                 utlxe-X.Y.Z.jar (x2)        [superseded — resolved UTLXE_JAR_PATH]
+```
+
+**Still to edit — these name a version legitimately, and no manifest can supply them:**
+
+```
 docs/reference/language-spec.md       **Version:** X.Y.Z (x2)
-test-corpora/scripts/HARNESS.md       cli-X.Y.Z.jar
-conformance-suite/CONFORMANCE-SUITES.md   utlxd-X.Y.Z.jar (x2)
-conformance-suite/utlxe/README.md         utlxe-X.Y.Z.jar
-conformance-suite/daemon-rest-api/README.md   utlxd-X.Y.Z.jar (x3)
-conformance-suite/mcp-server/README.md        utlxd-X.Y.Z.jar (x3)
-conformance-suite/lsp/README.md               version: "X.Y.Z"
-wrappers/go/utlxclient/README.md          utlxe-X.Y.Z.jar
-wrappers/dotnet/README.md                 utlxe-X.Y.Z.jar (x2)
+dockerfile.txt                        LABEL version="X.Y.Z" (x2)
 tools/gradle-plugin/.../UTLXSchemaPlugin.kt   KDoc plugin-version example
-dockerfile.txt                            LABEL version="X.Y.Z" (x2)
 ```
+
+Two notes on those three:
+
+- **`language-spec.md` is mislabelled rather than stale.** It is a *specification* document, so its
+  `**Version:**` should track the **language** version (`%utlx 1.0` / `1.1`), which moves rarely —
+  not the release number. Retiring it from this step means changing what it states, not automating
+  it.
+- **`dockerfile.txt` can be wired to the build.** `ARG VERSION` + `LABEL version="$VERSION"`, with
+  `docker-publish.yml` passing `--build-arg VERSION=$version`; that workflow already resolves the
+  value from `build.gradle.kts` in its preflight guard, so the plumbing exists. Note `dockerfile.txt`
+  currently reads `1.0.0` on `main` and `uat`, and `1.4.0` on `development`.
 
 ---
 
@@ -182,28 +228,65 @@ build number. (It still reads v1.0.1.)
 
 ---
 
-## Step 7: Scripts and CI with Hardcoded JAR Paths
+## Step 7: Scripts and CI with Hardcoded JAR Paths — ~~SUPERSEDED~~, nothing to do
 
-Still pinned — update `PREV` to `X.Y.Z` in each:
+> **Replaced 2026-11-29 by [CB15](../bugs-fixed/CB15-the-pinned-jar-check-looked-in-three-directories-and-the-defect-lived-in-seven.md).
+> Text kept for the record; do not act on it.**
+>
+> Every entry below resolves its jar now — `ls -t …/cli-*.jar | head -n 1`, failing loudly when
+> there is none — and `check-no-pinned-versions.py` **covers all of it**: `scripts/`, `examples/`,
+> `docs/`, `conformance-suite/`, `test-corpora/`, `wrappers/` and `tools/`, with the report
+> directories exempt because each describes the release it was written against.
+>
+> An earlier revision of this note (same day, before CB15 landed) said the guard did *not* cover
+> these scripts and that they were "still pinned". Both were true when written and are now false.
+>
+> **31 pinned jar filenames across 19 files, plus one pinned banner assertion.** Two of them were
+> live failures rather than stale prose: `test_stdlib_integration.sh`'s first command could not run
+> on any build after 1.4.0, and `test-cli-comprehensive.sh` asserted `UTL-X CLI v1.4.0` and so had
+> failed 45/1 since 1.4.1. Nine of the eleven changed scripts were then executed — see CB15's
+> verification table.
+
+### Historical — the list this step used to require
 
 ```
-scripts/test_stdlib_integration.sh          cli-X.Y.Z.jar (x4)
-scripts/test-cli-comprehensive.sh           cli-X.Y.Z.jar  AND  "UTL-X vX.Y.Z"
-scripts/cli_build_script.sh                 cli-X.Y.Z.jar
-scripts/benchmark-cli.sh                    cli-X.Y.Z.jar
-examples/utlxe/run-all-tests.sh             utlxe-X.Y.Z.jar
-examples/utlxe/*.utlxp/run-test.sh          utlxe-X.Y.Z.jar (x3)
+scripts/test_stdlib_integration.sh          cli-X.Y.Z.jar (x4)        [superseded]
+scripts/test-cli-comprehensive.sh           cli-X.Y.Z.jar + banner    [superseded]
+scripts/cli_build_script.sh                 cli-X.Y.Z.jar             [superseded]
+scripts/benchmark-cli.sh                    cli-X.Y.Z.jar             [superseded]
+examples/utlxe/run-all-tests.sh             utlxe-X.Y.Z.jar           [superseded]
+examples/utlxe/*.utlxp/run-test.sh          utlxe-X.Y.Z.jar (x3)      [superseded]
 ```
 
-### CI workflows
+### CI workflows — ~~SUPERSEDED~~, nothing to do
+
+> **Replaced 2026-11-29. Text kept for the record; do not act on it.**
+>
+> All four resolve the jar by glob now (`ls -t .../cli-*.jar | head -n 1`), and fail loudly if
+> none is found rather than part-way through. Verified: the only `cli-X.Y.Z.jar` strings left in
+> these files are comments explaining the fix. `check-no-pinned-versions.py` scans
+> `.github/workflows` on every run, so a reintroduction fails the build.
+>
+> Fixed by [CB14](../bugs-fixed/CB14-a-release-version-written-down-in-eleven-places.md)
+> (`cli-ci.yml`, `schema-validation.yml`) and **WB02** (`go-ci.yml`, `dotnet-ci.yml`, where
+> `UTLXE_JAR_PATH` pointed at a jar the preceding step had not built).
+
 ```
-.github/workflows/cli-ci.yml                cli-X.Y.Z.jar
-.github/workflows/go-ci.yml                 utlxe-X.Y.Z.jar  (UTLXE_JAR_PATH)
-.github/workflows/dotnet-ci.yml             utlxe-X.Y.Z.jar  (UTLXE_JAR_PATH)
-.github/workflows/schema-validation.yml     cli-X.Y.Z.jar (x4)
+.github/workflows/cli-ci.yml                cli-X.Y.Z.jar          [superseded]
+.github/workflows/go-ci.yml                 utlxe-X.Y.Z.jar        [superseded]
+.github/workflows/dotnet-ci.yml             utlxe-X.Y.Z.jar        [superseded]
+.github/workflows/schema-validation.yml     cli-X.Y.Z.jar (x4)     [superseded]
 ```
 
-### Conformance suite and daemon runners
+### Conformance suite and daemon runners — ~~SUPERSEDED~~
+
+> `lsp-runner.py` was de-pinned first (its default resolved `utlxd-1.4.0.jar`, "a path that stops
+> existing at every bump"); CB15 did the rest. All of them resolve the newest `utlxd-*.jar` now,
+> and the daemon REST runner's `--jar` **default** resolves rather than naming a file — that
+> default had been pointing at a missing jar, so the suite failed on the path instead of on
+> anything it tested. Exercised after the change: daemon REST 12/14 (two unrelated HTTP status
+> mismatches), MCP server 33/33. None of these ship on `main`.
+
 ```
 conformance-suite/daemon-rest-api/runners/python-runner/run-daemon-rest-api-tests.sh
 conformance-suite/daemon-rest-api/runners/python-runner/daemon-rest-api-runner.py

@@ -27,6 +27,12 @@ KOTLIN_VERSION = re.compile(r'(?:=|to)\s*"\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?"')
 # A jar named with its version inside a launcher script.
 PINNED_JAR = re.compile(r'(?:cli|utlxd|utlxe)-\d+\.\d+\.\d+\.jar')
 
+# CB15: a pinned jar FILENAME is not the only shape this defect takes. `test-cli-comprehensive.sh`
+# asserted the banner text `UTL-X CLI v1.4.0`, so the suite failed from 1.4.1 onward -- found by
+# running the script rather than by reading it. A banner assertion owes the caller that a version
+# is reported, not which one.
+PINNED_BANNER = re.compile(r'UTL-X(?: CLI)? v\d+\.\d+\.\d+')
+
 # Where a version legitimately appears: the single source of truth, plus docs and tests that
 # describe or assert specific historical releases.
 SOURCE_OF_TRUTH = {"build.gradle.kts"}
@@ -74,6 +80,56 @@ def scan() -> list[str]:
                     problems.append(
                         f"{path}:{lineno}: pins a jar by version — resolve the newest instead, "
                         f"or the next release silently runs the previous build\n"
+                        f"    {line.strip()[:110]}"
+                    )
+
+    # CB15: the three sweeps above left the largest surface uncovered. Top-level `scripts/`, the
+    # example runners, the shipped docs and the conformance READMEs all named a jar by version, and
+    # nothing checked them -- so `scripts/test_stdlib_integration.sh` alone carried four pins at
+    # 1.4.0 while the project went on to release 1.4.1, 1.4.2, 1.4.3 and 1.4.4. Documentation
+    # cannot read a manifest, so the fix there is to not state a version at all: resolve the jar,
+    # or point at a wrapper (`./utlx`), which does.
+    #
+    # Reports are exempt by DIRECTORY, not by pattern: each describes the release it was written
+    # against, and rewriting that would falsify the record.
+    EXEMPT_DIRS = ("docs/bugs-fixed", "docs/features", "docs/limitations", "docs/release",
+                   "devdocs/archive", "devdocs/bugs-fixed", "devdocs/features")
+    SWEEP = ["scripts", "examples", "docs", "conformance-suite", "test-corpora", "wrappers", "tools"]
+    SUFFIXES = {".sh", ".bat", ".ps1", ".md", ".py", ".kt", ".txt", ".yml", ".yaml"}
+    SKIP_PARTS = {"node_modules", "build", "obj", "bin", ".gradle"}
+
+    for root_name in SWEEP:
+        root = Path(root_name)
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*")):
+            if not path.is_file() or path.suffix not in SUFFIXES:
+                continue
+            posix = path.as_posix()
+            if any(posix.startswith(d) for d in EXEMPT_DIRS):
+                continue
+            if posix == "scripts/check-no-pinned-versions.py":
+                continue                          # this file cites the pins it exists to forbid
+            if any(part in SKIP_PARTS for part in path.parts):
+                continue
+            for lineno, line in enumerate(path.read_text(errors="replace").split("\n"), 1):
+                if line.lstrip().startswith(("#", "//", "*", "REM", "::", ">")):
+                    continue                      # a comment or a quotation may cite a version
+                if PINNED_JAR.search(line):
+                    problems.append(
+                        f"{path}:{lineno}: names a jar by version — resolve it "
+                        f"(`ls -t .../cli-*.jar | head -n 1`) or use the `./utlx` wrapper\n"
+                        f"    {line.strip()[:110]}"
+                    )
+                # Only in files that EXECUTE. A test asserting `UTL-X CLI v1.4.0` fails at the
+                # next release; a doc *showing* that line is sample output, which is what the
+                # release plan's README/installation step exists to bump. Flagging prose here
+                # would make the check cry wolf on every example of `--version`.
+                if path.suffix in {".sh", ".bash", ".py", ".yaml", ".yml", ".bat", ".ps1"} \
+                        and PINNED_BANNER.search(line):
+                    problems.append(
+                        f"{path}:{lineno}: pins the banner version — assert that a version is "
+                        f"reported (`UTL-X CLI v1.`), not which one\n"
                         f"    {line.strip()[:110]}"
                     )
     return problems
