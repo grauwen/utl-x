@@ -22,7 +22,7 @@ cd utl-x
 
 # Verify
 ./utlx --version
-# UTL-X CLI v1.4.4
+# UTL-X CLI v1.4.5
 ```
 
 ### Native Binary (Optional)

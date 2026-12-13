@@ -8,8 +8,8 @@ Replace `PREV` with the previous version (e.g., `1.0.1`).
 
 ## Version ceiling: 1.4.x
 
-**The next number is 1.4.5. Do not go above 1.4.x while `main` is on 1.3.x** (2026-11-27:
-`development` 1.4.4, `main` 1.3.1).
+**The next number is 1.4.5. Do not go above 1.4.x while `main` is on 1.3.x** (2026-12-13: this
+release branch is **1.4.5**, `development` 1.4.4, `main` 1.3.1 until the promotion lands).
 
 1.4.5 carries two breaking changes — `findIndex`/`findLastIndex` answer `null` instead of `-1`, and
 `concat` is strings-only — which semver would make a 1.5.0. The ceiling wins anyway: the published

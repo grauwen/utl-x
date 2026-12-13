@@ -5,6 +5,13 @@
 > [CB14](CB14-a-release-version-written-down-in-eleven-places.md) introduced. The remediation
 > swept files belonging to the engine, the daemon and the wrappers; those are named below rather
 > than filed separately, because there is one defect here and it is the guard's coverage.
+>
+> **Reading this on the release branch?** The remediation swept the whole repository, so some
+> paths named below do not exist here: `test-corpora/`, `wrappers/`, `devdocs/`, and the
+> `conformance-suite/daemon-rest-api` and `conformance-suite/mcp-server` suites all live only on
+> the development line, as does `utlxd` itself. They are named because the fix touched them and
+> the record should say so — not because you are missing a file. Of the seven swept directories,
+> four ship here.
 
 **Status:** Fixed — 2026-11-29, by widening the guard and de-pinning everything it then found.
 **Priority:** Medium. One test script could not run at all after a version bump and two conformance
@@ -177,7 +184,7 @@ both patterns are live rather than decorative.
 Two were deliberately not run: `scripts/test_stdlib_integration.sh` invokes `./gradlew build`, and
 `scripts/cli_build_script.sh` opens with `./gradlew clean`, which would delete the native binary.
 For those two the resolution expression was evaluated in isolation and confirmed to resolve to the
-real jar. The docs linter holds at its baseline of 26.
+real jar. The docs linter held at its baseline, 26 at the time (25 since the main-edition doc restores).
 
 ### Two pre-existing failures this surfaced, both out of scope
 
