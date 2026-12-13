@@ -1,8 +1,8 @@
 # UTL-X 1.4.5 — Release Notes
 
-**DRAFT — not yet released.** Written as the work landed so the behaviour changes are not
-reconstructed from commit messages later. Verify the counts below against a real run before
-publishing.
+**Released 2026-12-13.** Written as the work landed so the behaviour changes are not
+reconstructed from commit messages later; the counts were verified against a real run before
+publishing. Binaries and jars: [the v1.4.5 release](https://github.com/grauwen/utl-x/releases/tag/v1.4.5).
 
 **A stdlib and tooling release.** Where [1.4.2](release-notes-1.4.2.md) fixed what the first real
 deployment exposed, this fixes what *measuring the function catalogue* exposed: a library that
