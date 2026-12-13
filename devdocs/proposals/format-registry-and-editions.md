@@ -220,6 +220,15 @@ silently never apply.
 6. **Then** editions are a Gradle concern only: which `formats/*` a distribution depends on.
    No per-edition code, one native image per edition, language unchanged.
 
+> **Vocabulary and layout, settled 2026-12-13** (details in the plan): three orthogonal axes, each
+> with its own word — `kind` (`DATA`/`SCHEMA`, i.e. Tier 1/Tier 2, and the *only* thing "tier" may
+> mean), `spec` (`STANDARD`/`EXTENSION`, whether the language guarantees the format), and *edition*
+> (which build ships it — a Gradle dependency list, never a property of a codec). Formats stay in
+> one `formats/` directory; editions become `dist/*` modules that hold a dependency list and
+> nothing else. **Anchor the jar globs first** (`cli-[0-9]*.jar`, `utlxe-[0-9]*.jar`, six wrapper
+> scripts): the current unanchored `utlxe-*.jar` would match `utlxe-plus-*.jar` and the wrapper
+> would pick by mtime.
+
 ### Runtime drop-ins: viable for utlxd and utlxe, not for the native CLI
 
 An earlier draft of this document ruled out runtime drop-in formats outright "because

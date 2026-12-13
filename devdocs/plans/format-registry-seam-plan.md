@@ -6,7 +6,12 @@ which carries the *why* (editions, PR #11, weight, GraalVM, TSCH) and is not rep
 This document is the *how*: the contract, the order, what each step must leave green, and what
 can go wrong.
 
-**Not scheduled.** Do not start before 1.4.5 is on `main`. The seam touches `modules/cli`,
+> **Conceptual frame:** [`../architecture/modularity-binding-times.md`](../architecture/modularity-binding-times.md)
+> — the four times a dependency can bind, why the lexer is the worst instance, and why transports
+> rather than formats are the cheapest proof of the pattern.
+
+**Not scheduled.** 1.4.5 is now on `main`, so the blocking condition has lifted — but see the
+binding-times note: **transports are a one-file pilot and formats are a ten-file project.** The seam touches `modules/cli`,
 `modules/daemon` and `stdlib` and must not be in flight during a promotion.
 
 ---
@@ -184,6 +189,228 @@ Which also gives the checklist for adding a format, with only the first line edi
 3. optionally a `FormatMetadata` entry and `FORMAT_SPECIFIC` directives in USDL *(permanent)*
 4. per-format native-image metadata *(selectable, Step 8)*
 
+## The precondition nobody had written down: format names must stop being keywords
+
+*Added 2026-12-13, from the question "how does the parser or tokenizer know all the format
+types?"* The answer today is **because every format name is a lexer keyword**, and that is the
+single thing standing between this plan and a format the core has never heard of.
+
+```kotlin
+token_types.kt:38-48    a TokenType member per format: XML, JSON, CSV, … TSCH
+token_types.kt:178-188  the keyword map:  "xml" to TokenType.XML, …
+token_types.kt:135      an isKeyword() list whose ONLY purpose is to let those words
+                        still be used as ordinary identifiers elsewhere
+parser_impl.kt:584-598  match(TokenType.XML) -> FormatType.XML,  × 11, plus a hardcoded
+                        "Expected format type (auto, xml, json, …)" error string
+parser_impl.kt:335-337  header-name parsing: another token-type list
+parser_impl.kt:454-470  isFollowedByFormat(): another token-type list
+ast_nodes.kt:82-91      the FormatType enum itself
+parser_impl.kt:149-152  a Tier-2 FormatType set, for B74's one-output gate
+```
+
+A plugin format cannot work against that: the lexer would not tokenise its name.
+
+### The change
+
+**A format name becomes an ordinary identifier.** `parseFormatSpec` accepts any identifier and
+keeps the **string**. The grammar says "a format name goes here"; *which* names exist is data.
+
+This **deletes** code rather than adding it — eleven `TokenType` members, eleven keyword-map
+entries, eleven `match` arms, and the `isKeyword()` special case that exists only because format
+names are keywords. The error message improves too: instead of a hardcoded list baked into the
+parser, it can name the formats **this build actually has**.
+
+### The rule that falls out, and it is not negotiable
+
+> **The lexer and the parser must never consult the registry.**
+
+If they did, the same script would tokenise differently in different distributions — the grammar
+would vary per edition, which is exactly what *"the language is the union; the distribution is a
+subset of the codecs"* forbids. So the phases split cleanly:
+
+| phase | knows about formats? | behaviour on `input xlsx` in a build without xlsx |
+|---|---|---|
+| lex | **no** | `xlsx` is an identifier |
+| parse | **no** | parses fine, AST carries the string `"xlsx"` |
+| semantic / runtime | **yes, via the registry** | `format 'xlsx' is not available in this build` |
+
+### The one real wrinkle: B74's Tier-2 gate — branch on the BODY, not the format
+
+**Corrected 2026-12-13.** An earlier revision of this section said the gate should *move into
+semantic analysis*. That is wrong, and the reason it is wrong also exposes a live defect.
+
+The parser has **two** format-conditional behaviours, not one, and both key on the same Tier-2
+set:
+
+1. **whether a bare `%directive:` sequence parses at all.** A USDL body is a sequence of
+   top-level `%name: value` pairs with no enclosing braces (see
+   `examples/usdl/jsch/04-array-validations.utlx`). With a Tier-1 output the same body gives
+   `Expected expression`.
+2. **whether B74's one-output check applies** (`parser_impl.kt:149-152`).
+
+(1) decides *how to parse the body*, so it cannot move to a later phase — there is no AST yet to
+analyse. Semantic analysis is not an option.
+
+**And the Tier-2 test is a proxy for the wrong thing.** In execution mode a Tier-2 format is just
+a format: `input xsd, output json` is an ordinary transformation that happens to read a schema.
+Measured on 1.4.5:
+
+| body | output | result |
+|---|---|---|
+| `%namespace: "x"` `%version: "1.0"` | `json` | `Expected expression` — directives need Tier-2 |
+| `1 2` | `xsd` | **not caught**; fails later as *"UDM must be Object type for XSD serialization. Got: Scalar"* |
+| `1 2` | `json` | caught, with B74's message |
+
+So **B74's fix is incomplete**: the silent-acceptance defect is still reachable whenever the
+output is a schema format, which is precisely where the exemption was granted. Worth amending the
+B74 report, or filing the remainder separately.
+
+**The fix for both, and it needs no format knowledge at all:** decide USDL-ness from the body. A
+top-level expression beginning `%identifier:` is a directive; a body whose top-level expressions
+are all directives is USDL. `%` is otherwise the modulo operator and cannot begin an expression,
+so the test is unambiguous.
+
+That is strictly better than what ships today:
+
+- no Tier-2 set, no registry, no new phase — the parser stays self-contained
+- a format the core has never heard of gets the right behaviour automatically, which is the
+  plugin case this plan exists for
+- `1 2` with `output xsd` becomes an error again, closing the hole above
+
+The codec's `kind = DATA | SCHEMA` stays useful for tooling and for editions, but the **parser
+must not consult it**.
+
+Doing this is a precondition for Step 2, not a follow-up — a codec registered for a format the
+lexer cannot tokenise is unreachable.
+
+**Also delete `FormatType.CUSTOM`.** It is never produced anywhere (confirmed), a vestige of
+exactly this idea. Replacing it with a real mechanism is the point; keeping it as a catch-all
+would re-create the problem one level down.
+
+## Where new formats live: one directory, tier in metadata
+
+*Asked 2026-12-13: a new `/eformats` beside `/formats`, or one directory with an identifier?*
+
+**One `/formats`.** Once format names are strings and the registry keys on a codec's declared
+name, **the directory has no runtime meaning at all** — it is a Gradle module path and nothing
+else. A second directory would encode policy in the filesystem, and the policy is the part that
+moves:
+
+- **Editions are a dependency list, not a directory.** Any subset composes from one directory;
+  that is the whole point of the seam.
+- **Tier membership changes.** Promote xlsx to base, or drop a format from a lean edition, and a
+  split turns a one-line change into a module move with history churn and a dozen build edits.
+- **The genuinely extended formats are not in this repository.** Guard civil and mil live in a
+  separate private repo, so an in-repo split captures only the middle case while implying
+  completeness.
+- **Every new format would pose an unanswerable question** — "base or extended?" — with no
+  technical criterion, only a commercial one that changes.
+
+### Three axes, three words — and "tier" is not one of them
+
+An earlier revision of this section said the codec should declare a `tier` / `edition`. Both were
+wrong. **Tier already means Tier 1 vs Tier 2** — data format vs schema format — which is what the
+codec's `kind` encodes; reusing the word on the same interface is the worst possible collision.
+And *edition* is not a property of a format at all: editions **contain** formats, many-to-many, so
+the first time xlsx belongs to both an office set and a Guard set a single label on the codec is
+simply false.
+
+| axis | word | lives on | values |
+|---|---|---|---|
+| what the format **is** | `kind` | the codec | `DATA` \| `SCHEMA` — i.e. Tier 1 / Tier 2 |
+| whether the **language** includes it | `spec` | the codec | `STANDARD` \| `EXTENSION` |
+| which **build** ships it | *edition* | the distribution's Gradle dependency list | base · plus · guard-civil … |
+
+`spec` is the one that answers "is this part of the standard?", and it is testable in a way
+packaging is not: a `STANDARD` format must be covered by the conformance suite and present in
+every distribution; an `EXTENSION` need not be. `XlsxCodec.spec = EXTENSION` stays true however
+many distributions later ship it.
+
+Checked for collisions before choosing: `profile` is taken (`ParseProfile`, `UTLX_PARSE_PROFILE`,
+280 hits), `variant` is taken (47 hits, and the proposal explicitly rejects a language *variant*),
+`bundle` is taken (`modules/bundle`). `edition` and `distribution` are effectively free. **`pack`
+is reserved** for a *group* of formats shipped together — "the office pack", "the Guard civil
+pack" — which is how Guard will actually deliver them; its only cost is visually echoing Kotlin's
+`package` keyword.
+
+Make the base set visible and **enforced** instead of conventional:
+
+```
+codec declares     kind  (DATA | SCHEMA)   and   spec (STANDARD | EXTENSION)
+edition            = a distribution module's dependency list in Gradle
+a test asserts     the base distribution's registry holds exactly the STANDARD names
+```
+
+That makes "what is in base" executable. A directory never can be: nothing fails when a file is
+put in the wrong one.
+
+**The one argument that would change this:** licensing. If extended formats are commercial-only
+while the base is AGPL, a tree boundary is how license headers, NOTICE entries and public-mirror
+exclusion stay mechanical rather than vigilant. If that is the driver, split — but split on
+*license*, and name the directory for that. A path called `/eformats` tells a future contributor
+nothing about which licence applies.
+
+## Distributions: one module per edition, and the glob trap
+
+*Added 2026-12-13, from "for testing there must be a normal CLI and a normal utlxe and an
+extended one — can the names be the same?"*
+
+**No, and not for the obvious reason.** Two artifacts cannot share a name in one `build/libs`,
+but the sharper problem is that the wrappers resolve by **unanchored glob**:
+
+```bash
+CLI_JAR="$(ls -t "$LIB_DIR"/cli-*.jar   | head -n 1)"    # utlx, utlx.bat, utlx.ps1
+ENGINE_JAR="$(ls -t "$LIB_DIR"/utlxe-*.jar | head -n 1)" # utlxe, utlxe.bat, utlxe.ps1
+```
+
+Six scripts, bash/bat/ps1. So `utlxe-plus-1.4.6.jar` **matches `utlxe-*.jar`**, and the wrapper
+picks whichever is newer by mtime. Silent, intermittent, and impossible to see from the output:
+"which edition am I running?" — the CB14 / IB09 defect class this project has already fixed twice.
+
+Two fixes, both wanted:
+
+1. **Anchor the globs** — `cli-[0-9]*.jar`, `utlxe-[0-9]*.jar`, in all six wrappers and in
+   `check-no-pinned-versions.py`, which enforces glob resolution.
+2. **Put each edition in its own module**, so the artifacts land in different directories and
+   cannot collide at all.
+
+### Layout
+
+```
+modules/cli, modules/engine     code only — after the seam, zero format dependencies
+dist/utlx         base          -> cli-X.Y.Z.jar          -> native  utlx
+dist/utlx-plus    extended      -> utlx-plus-X.Y.Z.jar    -> native  utlx-plus
+dist/utlxe        base          -> utlxe-X.Y.Z.jar
+dist/utlxe-plus   extended      -> utlxe-plus-X.Y.Z.jar   (needs fix 1; without it this
+                                                           collides with utlxe-*.jar)
+```
+
+A distribution module is **nothing but a dependency list plus a jar/native task** — no code of
+its own. That is what makes an edition a packaging decision rather than a fork.
+
+**Not classifiers.** `cli-X.Y.Z-plus.jar` as a Maven classifier would put both jars in the *same*
+directory and reintroduce the collision. Separate modules, separate `build/libs`.
+
+**Keep `imageName` distinct** (`utlx` vs `utlx-plus`) and keep the **base native build pristine**:
+POI brings AWT/JNI and XMLBeans reflection config, and the standing rule is that the base must
+always compile under GraalVM. Let the extended native be the one allowed to break.
+
+Avoid the word **fat** for this axis: `utlxe-X.Y.Z.jar` is *already* a fat jar — shaded, all
+dependencies inside, published since 1.4.5. Packaging (thin · fat · native) and edition
+(base · plus) are independent, and the name must encode the second.
+
+### What this means for PR #11 as it stands
+
+The xlsx PR does not only add `formats/xlsx`: it hardwires `"xlsx" ->` branches into the CLI
+dispatch, adds an `xlsxOptions(options)` helper, and extends the parser's hardcoded error string
+to `"(auto, xml, json, csv, xlsx, yaml, …)"`. Those are compile-time references, so **dropping the
+`formats:xlsx` dependency would not compile** — which means two editions are not achievable with
+the PR as written, whatever the module layout. Editions are downstream of Steps 1-4.
+
+Until then, the comparison is available for free: **base = the released 1.4.5 artifacts** (which
+contain no xlsx by construction), **extended = a build of the PR branch**. That gives both sides
+today without standing up a distribution structure before the seam makes it meaningful.
+
 ## The contract
 
 In `modules/core`. Core gains an interface and still depends on no format module; `ParseOptions`
@@ -197,8 +424,13 @@ interface FormatCodec {
     val name: String
     /** Accepted spellings that are not the canonical one, e.g. "yml", "json-schema". */
     val aliases: Set<String> get() = emptySet()
-    /** DATA = a Tier-1 data format; SCHEMA = Tier-2, the UDM carries USDL. */
+    /** What the format IS. DATA = a Tier-1 data format; SCHEMA = Tier-2, the UDM carries
+     *  USDL. This is the axis the word "tier" is reserved for -- do not reuse it elsewhere. */
     val kind: Kind
+    /** Whether the LANGUAGE includes it. STANDARD = part of the specification: covered by the
+     *  conformance suite and present in every distribution. EXTENSION = available but not
+     *  guaranteed. Says what the label obliges, which packaging cannot. */
+    val spec: Spec get() = Spec.STANDARD
     /** True when the format is bytes in both directions (xlsx). Text codecs ignore the
      *  ByteArray entry points and get the UTF-8 default. */
     val binary: Boolean get() = false
@@ -214,6 +446,7 @@ interface FormatCodec {
         serialize(udm, options, pretty).toByteArray(Charsets.UTF_8)
 
     enum class Kind { DATA, SCHEMA }
+    enum class Spec { STANDARD, EXTENSION }
 }
 ```
 
@@ -485,6 +718,13 @@ the step that makes the rest safe, and the one most likely to be skipped under t
 `FormatCodec`, `FormatRegistry`, ABI constant, and a test that an empty registry answers `null`
 and that `require` produces the exact message. Nothing else changes; nothing uses it yet.
 
+**Step 1b, same commit or the next one: de-keyword the format names** (see *The precondition
+nobody had written down* above). Format names become identifiers, `parseFormatSpec` keeps the
+string, B74's Tier-2 gate moves to semantic analysis, `FormatType.CUSTOM` goes. This is a
+precondition for Step 2 — a codec for a format the lexer cannot tokenise is unreachable — and it
+is the one part of this plan that touches the grammar, so it wants the full gate on its own:
+4,923 tests, 593 fixtures, and the parity suite, before any codec is written.
+
 ### Step 2 — two formats, chosen deliberately
 
 - **`json` first** — the simplest (`prettyPrint`, `writeAttributes`) and the proof that
@@ -587,7 +827,8 @@ resolution is a build-time decision there, so a JVM pass says nothing about it.
 
 A distribution is a dependency list. No per-edition source, no flavours, no conditional
 `include()`. The lean native CLI and a broad `utlxd` differ in `build.gradle.kts` and nothing
-else. **Record the format set in `./utlx --version` output** so a user can tell which
+else. Layout, artifact names and the unanchored-glob trap: see *Distributions: one module per
+edition* above — **anchor the globs first**, or `utlxe-plus-*.jar` silently shadows the base jar. **Record the format set in `./utlx --version` output** so a user can tell which
 distribution they have before a script fails.
 
 ### Step 11 — optional, later: runtime drop-ins for `utlxd`
