@@ -2,7 +2,8 @@
 
 > **B = core/formats/stdlib** — the cause is `modules/core`'s parser.
 
-**Status:** Fixed — 2026-11-29, on `development`. `main` has the defect too (its content loop is
+**Status:** Fixed for Tier-1 outputs — 2026-11-29; **incomplete for Tier-2**, see *What this fix
+does not cover* (added 2026-12-13). Shipped in 1.4.5. `main` had the defect too (its content loop was
 unchanged), so the fix ships with the 1.4.4 promotion.
 **Priority:** Medium. Nothing crashed and no correct program misbehaved, but a malformed one was
 accepted in silence and returned a plausible value: `5-3` answered `-3`.
@@ -132,6 +133,67 @@ if (!isUsdlBody && otherExpressions.size > 1) { /* ParseException at otherExpres
 
 **Residual limitation, stated plainly:** a Tier-2 body keeps the old last-wins behaviour. There,
 the sequence is the point, so nothing better is available without a separate USDL grammar.
+
+## What this fix does not cover
+
+**Added 2026-12-13**, from a question while designing the format-registry seam: *in execution mode
+a Tier-2 format is just a format — it parses to UDM and serialises from UDM like any other. So why
+does the parser branch on it at all?*
+
+It is a fair objection, and following it finds a hole.
+
+The gate exempts a body whose **input or output** is Tier-2, because a USDL body is a bare sequence
+of top-level `%directive:` pairs and would otherwise be rejected. But "the output is a schema
+format" is not the same as "the body is USDL". `input xsd, output json` is an ordinary
+transformation that happens to read a schema, and it is exempted for no reason. Measured on 1.4.5:
+
+| body | output | result |
+|---|---|---|
+| `%namespace: "x"` + `%version: "1.0"` | `json` | `Expected expression` — a bare directive sequence only parses with a Tier-2 output |
+| `1 2` | `xsd` | **not caught.** Fails later as *"UDM must be Object type for XSD serialization. Got: Scalar"* |
+| `1 2` | `json` | caught, with this report's message |
+
+So the silent-acceptance defect is **still reachable whenever the output is a schema format**. It
+does not produce a wrong answer there — it produces a confusing one, two layers down in the
+serializer, which is the same "loud error in the wrong place" shape this report was written about.
+
+### Is that a regression this fix introduced? No.
+
+Three checks, all run against 1.4.5:
+
+1. **The change can only reject, never accept.** Before it, every body silently kept the last
+   expression; after it, a Tier-1 body with more than one non-`let` top-level expression is a parse
+   error. It adds an error and removes no behaviour.
+2. **For Tier-2 outputs it changed nothing.** `1 2` with `output xsd` behaves identically before and
+   after — parse succeeds, last expression kept, serializer complains. The hole is pre-existing.
+3. **The realistic false positive does not occur.** If `function` or `template` declarations counted
+   as top-level expressions, any script with a helper plus an output object would now be rejected.
+   They do not: `examples/json/00-enterprise-order-to-fulfillment-ticket.utlx` has **three**
+   top-level `function` declarations followed by the output object and runs clean.
+
+So this fix is **incomplete, not wrong** — an un-fixed remainder, not a regression. (It does carry a
+deliberate breaking change: scripts that previously ran with two adjacent expressions now fail to
+parse. That is the fix working, and it is called out in the 1.4.5 release notes.)
+
+### The better test: branch on the body, not on the format
+
+The distinguishing property is visible in the body itself. A top-level expression beginning
+`%identifier:` is a directive; a body whose top-level expressions are all directives is USDL.
+`%` is otherwise the modulo operator and cannot begin an expression, so the test is unambiguous.
+
+That is strictly better than the format test:
+
+- it needs no Tier-2 set, so the parser stops knowing which formats exist at all
+- a schema format the parser has never heard of gets the right behaviour automatically
+- `1 2` with `output xsd` becomes an error again, closing the hole above
+
+Note the parser has **two** format-conditional behaviours here, not one — whether a bare directive
+sequence parses at all, and whether this check applies. Both key on the same Tier-2 set, and the
+body test replaces both. The first is why this cannot simply be deferred to a later phase: it
+decides *how to parse the body*, so there is no AST yet to analyse.
+
+Left unfixed here deliberately: the change touches `parseProgram` and the grammar, so it wants its
+own gate rather than riding along with a report that is already shipped.
 
 ## What this is *not*: the `$s2-1` question
 
