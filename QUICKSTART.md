@@ -8,7 +8,7 @@ UTL-X is a format-agnostic transformation language. Convert between XML, JSON, C
 
 - **Tier 1 — Data formats:** XML, JSON, CSV, YAML, OData
 - **Tier 2 — Schema formats:** XSD, JSCH (JSON Schema), Avro, Protobuf, OSCH (OData/EDMX), TSCH (Table Schema)
-- **652 stdlib functions** across 18 categories
+- **650+ stdlib functions** across 18 categories
 
 ## Installation
 
@@ -22,7 +22,7 @@ cd utl-x
 
 # Verify
 ./utlx --version
-# UTL-X CLI v1.3.1
+# UTL-X CLI v1.4.4
 ```
 
 ### Native Binary (Optional)
@@ -145,7 +145,7 @@ Or shorter (implicit transform):
 # Lint for code quality
 ./utlx lint transform.utlx
 
-# List all 652 stdlib functions
+# List every stdlib function
 ./utlx functions
 
 # Search functions
@@ -160,7 +160,7 @@ Or shorter (implicit transform):
 - [Your First Transformation](docs/getting-started/your-first-transformation.md) — step-by-step tutorial
 - [Basic Concepts](docs/getting-started/basic-concepts.md) — core language concepts
 - [Quick Reference](docs/getting-started/quick-reference.md) — syntax cheat sheet
-- [Stdlib Reference](docs/stdlib/stdlib-complete-reference.md) — all 652 functions
+- [Stdlib Reference](docs/stdlib/stdlib-complete-reference.md) — every function, by category
 - [Examples](docs/examples/) — real-world transformations
 
 ## License

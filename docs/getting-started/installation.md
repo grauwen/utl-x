@@ -229,7 +229,7 @@ utlx transform script.utlx input.xml -o output.json  # Save to file
 
 # Other commands
 utlx validate script.utlx                 # Validate script syntax
-utlx functions                             # List all 652 stdlib functions
+utlx functions                             # List every stdlib function
 utlx functions search xml                  # Search functions
 utlx repl                                  # Interactive REPL
 ```

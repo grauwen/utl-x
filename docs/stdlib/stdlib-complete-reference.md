@@ -1,12 +1,16 @@
 # UTL-X Standard Library Reference
 
-**Generated**: 2026-04-06 23:22:42  
-**Total Functions**: 650+  
-**Version**: 1.0.0
+**Generated**: 2026-04-06 23:22:42 — *category listing below is from that snapshot*  
+**Total callable names**: 726 (700 functions + 26 aliases), verified 2026-12-13  
+**Version**: 1.4.x
+
+> The per-category listing below has not been regenerated since April 2026 and undercounts.
+> `./utlx functions --format json` is the authority — it is generated from the `@UTLXFunction`
+> annotations at build time, so it cannot drift from what the binary actually ships.
 
 ## Overview
 
-UTL-X provides 650+ built-in functions for data transformation, processing, and integration tasks.
+UTL-X provides 700+ built-in functions for data transformation, processing, and integration tasks.
 
 ## Quick Reference
 

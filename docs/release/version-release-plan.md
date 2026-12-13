@@ -319,7 +319,7 @@ python3 - <<'EOF'
 import os, re
 SKIP = {'.git','build','.gradle','obj','bin','node_modules'}
 PREV = '1.3.0'   # set to the version you are replacing
-ours = re.compile(rf'(cli|utlxd|utlxe)-{re.escape(PREV)}|UTL-X v{re.escape(PREV)}')
+ours = re.compile(rf'(cli|utlxd|utlxe)-{re.escape(PREV)}|UTL-X( CLI)? v{re.escape(PREV)}')
 for root, dirs, files in os.walk('.'):
     dirs[:] = [d for d in dirs if d not in SKIP]
     for fn in files:
@@ -809,7 +809,7 @@ chmod +x /tmp/utlx
 | 25 | `README.md` | Badge, URLs, heading, version text |
 | 26 | `docs/getting-started/installation.md` | URLs, version output, JAR path |
 | 27 | `docs/comparison/vs-cel.md` | Footer version |
-| 28 | `QUICKSTART.md` | Heading version |
+| 28 | `QUICKSTART.md` | Heading version — the line reads `# UTL-X CLI vX.Y.Z`, which is why the sweep regex matches `UTL-X( CLI)? v`. It sat at `v1.3.1` until 2026-12-13, two releases stale, because the narrower regex could not see it. |
 | 29 | `docs/examples/jq-to-utlx-examples.md` | Download URL |
 
 ### Should update (scripts, CI — or make version-agnostic)

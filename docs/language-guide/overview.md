@@ -111,7 +111,7 @@ utlx script.utlx input.xml -o output.json    # implicit transform
 - **Immutability** — data safety, no side effects
 - **User-Defined Functions** — reusable logic (PascalCase naming)
 - **Multi-Input** — combine data from multiple sources/formats
-- **652 Stdlib Functions** — string, array, math, date, encoding, XML, CSV, YAML, financial, geospatial, and more
+- **700+ Stdlib Functions** — string, array, math, date, encoding, XML, CSV, YAML, financial, geospatial, and more
 
 ---
 
@@ -169,7 +169,7 @@ $input.items
 ### Functions
 
 ```utlx
-// Built-in (652 functions)
+// Built-in (700+ functions)
 sum([1, 2, 3])               // 6
 upper("hello")               // "HELLO"
 formatDate(now(), "yyyy-MM-dd")
@@ -305,7 +305,7 @@ match orderType {
 |--------|-------|------|-----------|-----|---------|
 | License | AGPL-3.0 / Commercial | W3C (Open) | Proprietary | MIT | MIT |
 | Formats | 11 (data + schema) | XML only | XML, JSON, CSV, Java | JSON only | JSON only |
-| Stdlib | 652 functions | ~100 XPath | ~80-100 | ~50 | ~50 |
+| Stdlib | 700+ functions | ~100 XPath | ~80-100 | ~50 | ~50 |
 | CLI piping | Yes | No | No | Yes | No |
 | Type system | Strong, inferred | XSD-aware | Strong, inferred | Dynamic | Dynamic |
 | Runtime | JVM / GraalVM native | JVM, .NET, C++ | JVM (MuleSoft) | Native C | JavaScript |
@@ -332,7 +332,7 @@ See detailed comparisons: [vs XSLT](../comparison/vs-xslt.md) | [vs DataWeave](.
 
 ### Reference
 
-1. [Stdlib Reference (652 functions)](../stdlib/stdlib-complete-reference.md)
+1. [Stdlib Reference](../stdlib/stdlib-complete-reference.md)
 2. [Comparison Guides](../comparison/)
 
 ---
