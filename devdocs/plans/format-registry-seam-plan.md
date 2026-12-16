@@ -431,9 +431,20 @@ interface FormatCodec {
      *  conformance suite and present in every distribution. EXTENSION = available but not
      *  guaranteed. Says what the label obliges, which packaging cannot. */
     val spec: Spec get() = Spec.STANDARD
-    /** True when the format is bytes in both directions (xlsx). Text codecs ignore the
-     *  ByteArray entry points and get the UTF-8 default. */
+    /** The shape of data the codec works with. Pairing a SCHEMA codec to the DATA codecs it
+     *  can describe is **computed** from this, never declared: `jsch` (TREE_JSONLIKE, SCHEMA)
+     *  describes `json` and `yaml` (TREE_JSONLIKE, DATA) without either side naming the other.
+     *  A new JSON-shaped data format declares TREE_JSONLIKE and pairs automatically. */
+    val model: Model
+    /** ENCODING, not shape: true when the format is bytes in both directions (xlsx). Text
+     *  codecs ignore the ByteArray entry points and get the UTF-8 default. Orthogonal to
+     *  `model` -- xlsx is binary AND tabular, Avro data is binary AND a record. */
     val binary: Boolean get() = false
+    /** False when the bytes cannot be split into fields at all without an external
+     *  definition -- a BINF form-class, a COBOL copybook. NOT merely "a schema would add
+     *  names": headerless CSV still has delimiters and parses to positional arrays, so it
+     *  stays `true`. Orthogonal to `binary`. */
+    val selfDescribing: Boolean get() = true
     /** Rejects a codec built against an incompatible core. Checked on registration. */
     val abi: Int get() = ABI_CURRENT
 
@@ -447,6 +458,7 @@ interface FormatCodec {
 
     enum class Kind { DATA, SCHEMA }
     enum class Spec { STANDARD, EXTENSION }
+    enum class Model { TREE_JSONLIKE, TREE_XML, TABULAR, RECORD }
 }
 ```
 
@@ -456,8 +468,80 @@ object FormatRegistry {
     fun require(name: String): FormatCodec         // throws the message below
     fun names(): Set<String>                       // for help text and allow-lists
     fun of(kind: FormatCodec.Kind): Set<String>
+    /** SCHEMA codecs whose model matches this DATA format. Drives the IDE's Message
+     *  Contract dropdown; computed, never a hand-maintained map. */
+    fun schemasFor(dataFormat: String): Set<String>
 }
 ```
+
+### Binary is an encoding; RECORD is a model
+
+Asked 2026-12-14: *is a binary format a model type?* No — and the architecture notes already
+answer it. From the ReverseXSL study: *"UTL-X must additionally show that the UDM is the **same
+model** whether reached via XML, JSON, YAML or a binary form-class."* Binary is a route to the
+model, not a model.
+
+| format | `binary` | `model` | `selfDescribing` |
+|---|---|---|---|
+| `json`, `yaml` | no | TREE_JSONLIKE | yes |
+| `xml` | no | TREE_XML | yes |
+| `csv` with headers | no | TABULAR | yes |
+| `csv` headerless | no | TABULAR | yes — delimiters still give the field boundaries; a Table Schema adds *names*, not structure (verified: it parses to positional arrays with no schema) |
+| `xlsx` | **yes** | TABULAR | yes |
+| Avro / Protobuf data | yes | RECORD | no — needs its schema |
+| **BINF form-class record** | **yes** | **RECORD** | **no** |
+
+A BINF form-class is, in the hardware note's own words, *"a static description of bit fields --
+offsets, widths, scaling, discriminators, CRC"*. That is a **SCHEMA** codec with
+`model = RECORD`, describing a **DATA** codec with `model = RECORD`; the pairing computes itself
+exactly as `jsch` → `json` does.
+
+### `selfDescribing = false` has four consequences, and they belong in the design now
+
+1. **Auto-detection must never guess it** — there is nothing to sniff.
+2. **The CLI must refuse** `input binf` with no schema reference, with a message saying why,
+   rather than emitting garbage.
+3. **Message Contract mode must *require* a contract** for such a format, not merely offer one —
+   different dropdown behaviour from the `jsch` → `json` case.
+4. **The definition is configuration, not traffic — so the options map already covers it.**
+   *Corrected 2026-12-15.* An earlier revision warned that this might force a second,
+   schema-directed entry point on the contract. It does not. The architecture notes already
+   settle it: form-classes are *"provisioned, like form-classes and `validate.*` rules; **not
+   runtime traffic**"*. So `input binf { formClass: "orders-v3" }` is an ordinary option, and the
+   **host resolves the reference to bytes before calling `parse`** — the same rule as files:
+   the edge resolves, the codec receives bytes and never does I/O. No signature change.
+
+Left open deliberately: whether **fixed-length** (copybook) and **positional/delimited** layouts
+are one `RECORD` model with options or two models. That is a question for whoever writes the
+first BINF codec, not one to settle from the outside.
+
+### Why the pairing is computed and not declared
+
+The IDE needs to know that a JSON Schema can describe JSON and YAML. That relation is
+**many-to-many**, so declaring it on either side recreates the coupling the seam removes:
+put `describes = {json, yaml}` on `jsch` and adding NDJSON later means editing `jsch`; put
+`describedBy = {jsch}` on `json` and adding a new schema language means editing every data
+codec. Deriving it from a shared `model` leaves both sides independent.
+
+Today that map is hardcoded in TypeScript, in the extension:
+
+```ts
+// theia-extension/.../browser/bundle/transformation-io.ts:163
+json: 'jsch', yaml: 'jsch', xsd: 'xsd', csv: 'tsch', avsc: 'avro', proto: 'proto'
+```
+
+### Mode is a query, not metadata
+
+Execution mode and Message Contract mode do not change what a codec *is* — they change which
+question is asked of the same registry:
+
+| mode | query |
+|---|---|
+| Execution | "what can I parse or serialise?" → every codec |
+| Message Contract | "what can describe my chosen input?" → `schemasFor(input)` |
+
+So `jsch` being "metadata for JSON" in one mode and "just a format" in the other needs **no
+per-mode declaration**. One registry, two filters.
 
 Four decisions worth stating once:
 
@@ -697,7 +781,31 @@ for when the goal is size.
 Each step is independently committable and must leave the gates in *Verification* green. No step
 depends on a later one.
 
-### Step 0 — lock the behaviour before moving it (do not skip)
+### Step 0a — ServiceLoader under native-image: **ANSWERED 2026-12-15, it works**
+
+The design rested on an untested assumption: no `META-INF/services` file had ever existed in this
+repository, so nobody knew whether `ServiceLoader` resolves during a GraalVM image build under
+`--no-fallback --strict-image-heap`. A throwaway spike settled it in one sitting — an interface,
+two implementations, one service file, and an env-gated print in `Main`:
+
+```
+JVM     SPIKE ServiceLoader found 2: [alpha, beta]   exit=0
+NATIVE  SPIKE ServiceLoader found 2: [alpha, beta]   exit=0   (image built in 2m 56s)
+```
+
+**No extra configuration was needed.** `modules/cli/.../resource-config.json` already carries
+`"pattern": "META-INF/services/.*"`, so the service files are preserved into the image and
+resolved at build time. The spike was deleted after the measurement; what survives is the fact.
+
+Two consequences:
+
+- the mechanism in *Alternatives* option **A** is viable for the native CLI, not only for the JVM
+  artifacts — so the hybrid recommendation stands on evidence rather than on the GraalVM docs
+- **Step 2's gate is now a permanent one**: every later step must re-assert that the registry
+  resolves *in the native binary*, not only on the JVM. That is the property that can regress
+  silently when native config changes.
+
+### Step 0b — lock the behaviour before moving it (do not skip)
 
 The refactor relocates option interpretation. The conformance corpus covers what fixtures exist,
 and the first thing to establish is **which option keys are covered at all**.
@@ -763,6 +871,43 @@ This is the step with real regression risk. It is also where Step 0 pays.
 CLI's. Convert it to the registry. Watch for drift found in passing: wherever the daemon and the
 CLI disagree about an option default, the registry forces one answer — and **that is a finding to
 record, not to smooth over silently.**
+
+### Step 5b — publish the registry, and stop the IDE keeping its own copy
+
+**The seam does not end at the Kotlin boundary.** A JVM `ServiceLoader` is invisible to
+TypeScript, and the Theia extension carries **four** independent copies of the format set:
+
+```
+theia-extension/.../browser/bundle/transformation-io.ts:163   the data -> schema pairing map
+theia-extension/.../browser/language/utlx-language.ts:62,83   the syntax-highlighting list
+theia-extension/.../browser/parser/utlx-header-parser.ts:58,63  two regexes with formats inlined
+theia-extension/.../common/protocol.ts:31-34   DataFormat / SchemaFormat / Tier1 / Tier2 unions
+```
+
+Leave those and a `utlx-plus` build shows **the same dropdown as a lean one** — the IDE offers
+xlsx on a daemon that cannot do it, and the failure appears only when the user runs the
+transformation.
+
+The daemon already publishes its other registries — `/api/functions`, `/api/operators`,
+`/api/usdl/directives` — so the pattern exists and formats are the gap:
+
+```
+GET /api/formats
+  [ { name, kind, spec, model, binary, aliases }, … ]
+```
+
+The extension then fetches once at startup and derives all four lists:
+
+- the Message Contract dropdown from `schemasFor(input)` rather than its own map
+- the syntax highlighting and the two header regexes from `names()`
+- `DataFormat` / `SchemaFormat` stop being hand-written union types
+
+**Constraint on this step:** the extension cannot be built or verified here — only typechecked
+(`npx tsc --noEmit`). So the Kotlin side ships first and the TypeScript change is handed over
+with the endpoint already live, rather than developed against a moving target.
+
+Worth doing even if the format set never varies: four hardcoded lists in two languages is how
+`xlsx` ended up needing an edit in the header-parser regex in PR #11.
 
 ### Step 6 — `stdlib`, and formats become leaves
 

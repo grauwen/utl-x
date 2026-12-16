@@ -87,20 +87,62 @@ language, which is the thing we refuse to do.
 
 That asymmetry is why function packs are the last of the three to attempt, not the first.
 
-## Order of work, cheapest proof first
+## Order of work
 
-1. **Transports — the pilot.** `GrpcTransport` is named in exactly one consumer, `Main.kt`, in
-   five lines: an import, a default-port constant, two constructor calls and a help string. The
-   `TransportServer` interface already exists. Behind those five lines sit `io.grpc:grpc-protobuf`,
-   `grpc-stub` and `grpc-netty-shaded` — roughly **9.5 MB compressed**, including a second shaded
-   Netty and TLS binaries for five platforms, of which a Linux container uses one. It is the
-   smallest possible proof of the whole pattern, with the largest remaining weight payoff, and it
-   touches neither the grammar nor the catalogue.
-2. **Formats — the real work.** Ten files, plus the grammar change, plus the Step 0 fixture
-   coverage. It has the external drivers (xlsx, Guard), so it is the one with a deadline, but it
-   is not the one to learn the pattern on.
+**Revised 2026-12-13.** An earlier version of this note put *transports* first, on cost grounds:
+`GrpcTransport` is named in one consumer (`Main.kt`, five lines) behind ~9.5 MB of dependencies,
+and `TransportServer` already exists. That reasoning was incomplete. A transport has **no options
+map, no binary-ness, no tiers and no grammar** — formats have all four — so a transport pilot
+teaches almost nothing that transfers to the hard case.
+
+What it would have bought is one thing, and it is existential:
+
+```
+$ find . -path '*/META-INF/services/*' -not -path '*/build/*'
+(nothing)
+```
+
+**No service file exists anywhere in this repository.** The whole design rests on `ServiceLoader`
+resolving during a GraalVM image build under `--no-fallback --strict-image-heap`, and that has
+never been tried here. If it does not work, the design is wrong.
+
+So:
+
+0. **Spike the mechanism — one day, throwaway.** One trivial interface, one implementation, one
+   `META-INF/services` entry, `:modules:cli:nativeCompile`, and check the binary resolves it. This
+   answers the only question that can invalidate everything else, and it costs nothing to discard.
+1. **Formats — the real work**, and the one with external drivers (xlsx, Guard). Ten files, the
+   grammar change, and the Step 0 fixture coverage.
+2. **Transports — a later cleanup**, once the pattern is known good: still one file, still ~9.5 MB.
 3. **Function packs — last.** Blocked on giving the stdlib a union catalogue, which is a language
    commitment rather than a packaging change.
+
+## Files stay at the edge; the contract is bytes
+
+**Decided 2026-12-13.** A codec's contract takes **bytes**, never a `File`. File handling differs
+across Linux, macOS and Windows, and a per-format file entry point drags that difference into the
+core for the sake of one format.
+
+It is also already how the CLI works — it resolves the path and hands over bytes, for every
+format:
+
+```kotlin
+// modules/cli/.../TransformCommand.kt:399-403
+TransformationService.InputData(
+    content = file.readText(charsetHint),
+    bytes   = file.readBytes(),
+```
+
+And the engine never has a file at all: input arrives over HTTP, stdio-proto or gRPC as bytes, so
+a file-based entry point would be unusable there by construction. PR #11's
+`InputData(xlsxFile: File? = null)` — with `@JvmOverloads` to keep Java and .NET callers linking
+— is therefore redundant with the existing `bytes` field and should go.
+
+**The cost, stated rather than discovered:** POI's `OPCPackage.open(File)` can stream from disk
+while `open(InputStream)` buffers the whole workbook. A large spreadsheet will sit in memory,
+which matters in a 2 GiB container. If that ever bites, the answer is a **streaming contract for
+every format**, not a `File` for one — the same reason function packs cannot be extended by
+dropping files somewhere.
 
 ## What this is not
 
