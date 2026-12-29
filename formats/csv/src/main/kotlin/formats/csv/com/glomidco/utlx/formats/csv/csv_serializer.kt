@@ -186,7 +186,16 @@ class CSVSerializer(
         when (first) {
             is UDM.Object -> {
                 // Array of objects - treat as table with headers
-                val headers = first.keys().toList()
+                // B77: this was `first.keys()`, so the first record alone decided the columns and
+                // a key appearing only in a later record was dropped with no error and exit 0 --
+                // which meant record ORDER decided which values survived. The union in first-seen
+                // order keeps record 1's columns in their existing positions and appends anything
+                // new after them, so output that was already uniform is byte-identical. A record
+                // missing a column still yields an empty cell via extractValue's `null -> ""`.
+                val headers = array.elements
+                    .filterIsInstance<UDM.Object>()
+                    .flatMap { it.keys() }
+                    .distinct()
                 
                 if (includeHeaders) {
                     writeRow(writer, headers)
@@ -232,7 +241,14 @@ class CSVSerializer(
         when (first) {
             is RuntimeValue.ObjectValue -> {
                 // Array of objects
-                val headers = first.properties.keys.toList()
+                // B77: same defect as serializeArray above, and it must be fixed in both -- this
+                // path serves the compiled strategy and the engine, the UDM one the interpreter
+                // and the CLI. Fixing one alone would turn a consistent bug into a
+                // strategy-dependent one, which is the B48 failure mode.
+                val headers = array.elements
+                    .filterIsInstance<RuntimeValue.ObjectValue>()
+                    .flatMap { it.properties.keys }
+                    .distinct()
                 
                 if (includeHeaders) {
                     writeRow(writer, headers)
