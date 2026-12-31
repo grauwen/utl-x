@@ -240,6 +240,49 @@ output csv {
 }
 ```
 
+### Which keys become columns
+
+When the header is derived from the data — rather than given explicitly as `headers: [...]` —
+the columns are the **union of every record's keys, in the order they are first seen**:
+
+```utlx
+%utlx 1.0
+input json
+output csv
+---
+$input
+```
+
+Given this input:
+
+```json
+[{"id": 1, "a": "x"},
+ {"id": 2, "a": "y", "b": "late"}]
+```
+
+the output is:
+
+```csv
+id,a,b
+1,x,
+2,y,late
+```
+
+`b` appears only in the second record and still becomes a column; the first record, which has no
+`b`, gets an empty cell. A record missing a column is always written as an empty field, never as
+a short row, so every line has the same number of fields.
+
+New columns are appended **after** those of the first record, so records that all share the same
+keys produce exactly the column order they are written in.
+
+> Earlier versions took the columns from the first record alone, and a key appearing only in a
+> later record was silently dropped — see
+> [B77](../bugs-fixed/B77-csv-takes-its-columns-from-the-first-record-only.md).
+
+Nested values are a separate matter: CSV has no representation for them, so an object or array in
+a cell is an error rather than a column. See
+[B76](../bugs-fixed/B76-csv-writes-the-internal-udm-representation-into-a-cell.md).
+
 ## Handling Special Characters
 
 ### Quotes in Data

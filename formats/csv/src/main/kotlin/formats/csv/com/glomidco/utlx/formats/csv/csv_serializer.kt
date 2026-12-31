@@ -125,7 +125,7 @@ class CSVSerializer(
                 if (includeHeaders) {
                     writeRow(writer, headers)
                 }
-                val values = headers.map { extractValue(udm.get(it)) }
+                val values = headers.map { extractValue(udm.get(it), it) }
                 writeRow(writer, values)
             }
             else -> {
@@ -170,7 +170,7 @@ class CSVSerializer(
                 if (includeHeaders) {
                     writeRow(writer, headers)
                 }
-                val values = headers.map { extractRuntimeValue(value.properties[it]) }
+                val values = headers.map { extractRuntimeValue(value.properties[it], it) }
                 writeRow(writer, values)
             }
             is RuntimeValue.UDMValue -> serialize(value.udm, writer)
@@ -186,7 +186,16 @@ class CSVSerializer(
         when (first) {
             is UDM.Object -> {
                 // Array of objects - treat as table with headers
-                val headers = first.keys().toList()
+                // B77: this was `first.keys()`, so the first record alone decided the columns and
+                // a key appearing only in a later record was dropped with no error and exit 0 --
+                // which meant record ORDER decided which values survived. The union in first-seen
+                // order keeps record 1's columns in their existing positions and appends anything
+                // new after them, so output that was already uniform is byte-identical. A record
+                // missing a column still yields an empty cell via extractValue's `null -> ""`.
+                val headers = array.elements
+                    .filterIsInstance<UDM.Object>()
+                    .flatMap { it.keys() }
+                    .distinct()
                 
                 if (includeHeaders) {
                     writeRow(writer, headers)
@@ -194,7 +203,7 @@ class CSVSerializer(
                 
                 array.elements.forEach { element ->
                     if (element is UDM.Object) {
-                        val values = headers.map { extractValue(element.get(it)) }
+                        val values = headers.map { extractValue(element.get(it), it) }
                         writeRow(writer, values)
                     }
                 }
@@ -232,7 +241,14 @@ class CSVSerializer(
         when (first) {
             is RuntimeValue.ObjectValue -> {
                 // Array of objects
-                val headers = first.properties.keys.toList()
+                // B77: same defect as serializeArray above, and it must be fixed in both -- this
+                // path serves the compiled strategy and the engine, the UDM one the interpreter
+                // and the CLI. Fixing one alone would turn a consistent bug into a
+                // strategy-dependent one, which is the B48 failure mode.
+                val headers = array.elements
+                    .filterIsInstance<RuntimeValue.ObjectValue>()
+                    .flatMap { it.properties.keys }
+                    .distinct()
                 
                 if (includeHeaders) {
                     writeRow(writer, headers)
@@ -240,7 +256,7 @@ class CSVSerializer(
                 
                 array.elements.forEach { element ->
                     if (element is RuntimeValue.ObjectValue) {
-                        val values = headers.map { extractRuntimeValue(element.properties[it]) }
+                        val values = headers.map { extractRuntimeValue(element.properties[it], it) }
                         writeRow(writer, values)
                     }
                 }
@@ -302,7 +318,7 @@ class CSVSerializer(
         return "${dialect.quote}$escaped${dialect.quote}"
     }
     
-    private fun extractValue(udm: UDM?): String {
+    private fun extractValue(udm: UDM?, column: String? = null): String {
         return when (udm) {
             null -> ""
             is UDM.Scalar -> {
@@ -314,8 +330,26 @@ class CSVSerializer(
                 }
             }
             is UDM.DateTime -> udm.toISOString()
-            else -> udm.toString()
+            // B76: this was `else -> udm.toString()`, which wrote the Kotlin data-class dump
+            // -- `Object(properties={...}, attributes={}, name=..., metadata={})` -- into the
+            // cell and returned exit 0. The file was valid CSV, so nothing downstream noticed.
+            // CSV is flat by definition: a nested value has no representation in it, and saying
+            // so is the only answer that cannot mislead. Flattening would be a feature with its
+            // own design (collisions, arrays, depth) -- not this fix.
+            else -> throw CSVSerializeException(nestedValueMessage(udm, column))
         }
+    }
+
+    /** B76: one message for both extract paths, so they cannot drift. */
+    private fun nestedValueMessage(value: Any?, column: String?): String {
+        val kind = when (value) {
+            is UDM.Object -> "object"
+            is UDM.Array -> "array"
+            else -> value?.let { it::class.simpleName } ?: "value"
+        }
+        val at = column?.let { " at column '$it'" } ?: ""
+        return "CSV cannot represent a nested $kind$at. Flatten it in the transformation " +
+            "(select the fields you want as columns), or choose a different output format."
     }
 
     /**
@@ -450,15 +484,17 @@ class CSVSerializer(
         }
     }
 
-    private fun extractRuntimeValue(value: RuntimeValue?): String {
+    private fun extractRuntimeValue(value: RuntimeValue?, column: String? = null): String {
         return when (value) {
             null -> ""
             is RuntimeValue.StringValue -> value.value
             is RuntimeValue.NumberValue -> formatNumber(value.value)
             is RuntimeValue.BooleanValue -> value.value.toString()
             is RuntimeValue.NullValue -> ""
-            is RuntimeValue.UDMValue -> extractValue(value.udm)
-            else -> value.toString()
+            is RuntimeValue.UDMValue -> extractValue(value.udm, column)
+            // B76: the twin of the branch above. Fixing only one moves the defect to whichever
+            // path the caller happens to take.
+            else -> throw CSVSerializeException(nestedValueMessage(value, column))
         }
     }
 }
@@ -600,3 +636,12 @@ object CSVFormat {
         return CSV.parse(csv, hasHeaders, dialect)
     }
 }
+
+/**
+ * B76: raised when a value that CSV cannot express reaches a cell.
+ *
+ * Mirrors `YAMLSerializeException`. Before B76 the serializer had no serialize-side error at
+ * all: anything non-scalar fell through to `toString()` and was written into the file.
+ */
+class CSVSerializeException(message: String, cause: Throwable? = null) :
+    RuntimeException(message, cause)
